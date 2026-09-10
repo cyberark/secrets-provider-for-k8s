@@ -52,18 +52,12 @@ func TestHelmJobDeploysSuccessfully(t *testing.T) {
 		// Replaces TEST_ID_17_helm_job_deploys_successfully
 		Assess("helm job deploys successfully", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			// wait for secret value to be available in K8s secret
-			// this implicitly waits for the secrets provider job to complete and validates the K8s secret contents
+			// this implicitly waits for the secrets provider job to complete and validates the K8s secret contents.
+			// Note: this doesn't assert on the provider's "updated successfully" log line, since the
+			// live secret may already hold the correct value from a prior test run against the same
+			// namespace/secret, in which case the provider correctly skips the write.
 			err := WaitForK8sSecretValue(cfg.Client(), SecretsProviderNamespace(), "test-k8s-secret", "secret", "supersecret", 60*time.Second)
 			assert.Nil(t, err)
-
-			// verify all secrets were updated successfully in secrets-provider pod
-			pod, err := FetchPodWithLabelSelector(cfg.Client(), SecretsProviderNamespace(), SPHelmLabelSelector)
-			assert.Nil(t, err)
-
-			logs, err := GetPodLogs(cfg.Client(), pod.Name, SecretsProviderNamespace(), LogsContainer)
-			assert.Nil(t, err)
-
-			assert.Contains(t, logs.String(), "CSPFK009I DAP/Conjur Secrets updated in Kubernetes successfully")
 
 			return ctx
 		}).

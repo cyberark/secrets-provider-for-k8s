@@ -99,10 +99,6 @@ type K8sProvider struct {
 	secretsState       k8sSecretsState
 	traceContext       context.Context
 	sanitizeEnabled    bool
-	//prevSecretsChecksums maps a k8s secret name to a sha256 checksum of the
-	// corresponding secret content. This is used to detect changes in
-	// secret content.
-	prevSecretsChecksums map[string]utils.Checksum
 	// mu protects concurrent access to Provide/ProvideWithCleanup.
 	// When both periodic refresh and informer events trigger simultaneously,
 	// one goroutine will acquire the lock while the other waits.
@@ -170,9 +166,8 @@ func newProvider(
 			updateDestinations:      map[string][]updateDestination{},
 			updateDestinationLookup: map[string]map[destinationKey]struct{}{},
 		},
-		traceContext:         traceContext,
-		prevSecretsChecksums: map[string]utils.Checksum{},
-		secretsGroups:        map[string][]*filetemplates.SecretGroup{},
+		traceContext:  traceContext,
+		secretsGroups: map[string][]*filetemplates.SecretGroup{},
 	}
 }
 
@@ -677,19 +672,19 @@ func (p *K8sProvider) updateRequiredK8sSecretsWithCleanup(
 		namespace := originalSecret.Namespace
 		k8sSecretName := originalSecret.Name
 
-		b := new(bytes.Buffer)
-		_, err := fmt.Fprintf(b, "%v", secretData)
-		if err != nil {
-			p.log.debug(messages.CSPFK005D, err.Error())
-			childSpan.RecordErrorAndSetStatus(err)
-			childSpan.End()
-			return updated, p.log.recordedError(messages.CSPFK022E)
+		// A write is needed either because a key is being removed (stale
+		// conjur-map entry) or because the live Secret's Data disagrees with
+		// the freshly-fetched Conjur value for at least one managed key.
+		contentChanged := len(keysToRemove[secretKey]) > 0
+		for key, value := range secretData {
+			existingValue, exists := originalSecret.Data[key]
+			if !exists || !bytes.Equal(existingValue, value) {
+				contentChanged = true
+				break
+			}
 		}
 
-		// Calculate a sha256 checksum on the content
-		checksum, _ := utils.FileChecksum(b)
-
-		if utils.ContentHasChanged(secretKey, checksum, p.prevSecretsChecksums) {
+		if contentChanged {
 			originalSecretCopy := originalSecret.DeepCopy()
 
 			// Remove keys those are not in conjur-map anymore
@@ -712,7 +707,6 @@ func (p *K8sProvider) updateRequiredK8sSecretsWithCleanup(
 				childSpan.End()
 				return false, p.log.recordedError(messages.CSPFK022E)
 			}
-			p.prevSecretsChecksums[secretKey] = checksum
 			updated = true
 		} else {
 			p.log.debug(messages.CSPFK016D, namespace, k8sSecretName)
