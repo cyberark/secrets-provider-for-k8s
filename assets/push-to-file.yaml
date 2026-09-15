@@ -69,17 +69,31 @@ spec:
             capabilities:
               drop:
                 - all
+          volumeMounts:
+            - name: conjur-certs
+              mountPath: /etc/conjur/ssl
+            - name: podinfo
+              mountPath: /conjur/podinfo
+            - name: conjur-secrets
+              mountPath: /conjur/secrets
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: conjur-certs
           emptyDir:
             medium: Memory
         - name: podinfo
-          downwardAPI:
-            items:
-              - path: "annotations"
-                fieldRef:
-                  fieldPath: metadata.annotations
+          projected:
+            sources:
+            - downwardAPI:
+                items:
+                  - path: "annotations"
+                    fieldRef:
+                      fieldPath: metadata.annotations
         - name: conjur-secrets
           emptyDir:
             medium: Memory
+        - name: tmp
+          emptyDir:
+            sizeLimit: 25Mi
 

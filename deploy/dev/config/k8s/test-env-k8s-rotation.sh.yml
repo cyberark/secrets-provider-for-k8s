@@ -154,6 +154,8 @@ ${TEST_APP_PULL_POLICY_YAML}        name: test-app
             name: podinfo
           - name: conjur-status
             mountPath: /conjur/status
+          - name: tmp
+            mountPath: /tmp
         env:
           - name: MY_POD_NAME
             valueFrom:
@@ -184,17 +186,22 @@ ${TEST_APP_PULL_POLICY_YAML}        name: test-app
 
 ${IMAGE_PULL_SECRETS_YAML}
       volumes:
-      - downwardAPI:
+      - projected:
           defaultMode: 420
-          items:
-          - fieldRef:
-              apiVersion: v1
-              fieldPath: metadata.annotations
-            path: annotations
+          sources:
+          - downwardAPI:
+              items:
+              - fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.annotations
+                path: annotations
         name: podinfo
       - name: conjur-status
         emptyDir:
           medium: Memory
+      - name: tmp
+        emptyDir:
+          sizeLimit: 25Mi
 ---
 apiVersion: v1
 kind: ConfigMap

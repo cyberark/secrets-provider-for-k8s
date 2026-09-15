@@ -90,6 +90,8 @@ spec:
             name: conjur-secrets
           - mountPath: /conjur/podinfo
             name: podinfo
+          - name: tmp
+            mountPath: /tmp
         env:
           - name: MY_POD_NAME
             valueFrom:
@@ -123,14 +125,19 @@ spec:
       - emptyDir:
           medium: Memory
         name: conjur-secrets
-      - downwardAPI:
+      - projected:
           defaultMode: 420
-          items:
-          - fieldRef:
-              apiVersion: v1
-              fieldPath: metadata.annotations
-            path: annotations
+          sources:
+          - downwardAPI:
+              items:
+              - fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.annotations
+                path: annotations
         name: podinfo
+      - name: tmp
+        emptyDir:
+          sizeLimit: 25Mi
 ---
 apiVersion: v1
 kind: ConfigMap
