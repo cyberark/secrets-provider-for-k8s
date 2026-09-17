@@ -68,11 +68,13 @@ spec:
           emptyDir:
             medium: Memory
         - name: podinfo
-          downwardAPI:
-            items:
-              - path: "annotations"
-                fieldRef:
-                  fieldPath: metadata.annotations
+          projected:
+            sources:
+            - downwardAPI:
+                items:
+                  - path: "annotations"
+                    fieldRef:
+                      fieldPath: metadata.annotations
         - name: conjur-secrets
           emptyDir:
             medium: Memory

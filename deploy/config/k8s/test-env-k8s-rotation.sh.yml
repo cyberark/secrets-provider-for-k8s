@@ -142,6 +142,8 @@ cat << EOL
             name: podinfo
           - name: conjur-status
             mountPath: /conjur/status
+          - name: tmp
+            mountPath: /tmp
         env:
           - name: MY_POD_NAME
             valueFrom:
@@ -177,17 +179,22 @@ cat << EOL
         - name: dockerpullsecret
 
       volumes:
-      - downwardAPI:
+      - projected:
           defaultMode: 420
-          items:
-          - fieldRef:
-              apiVersion: v1
-              fieldPath: metadata.annotations
-            path: annotations
+          sources:
+          - downwardAPI:
+              items:
+              - fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.annotations
+                path: annotations
         name: podinfo
       - name: conjur-status
         emptyDir:
           medium: Memory
+      - name: tmp
+        emptyDir:
+          sizeLimit: 25Mi
 ---
 apiVersion: v1
 kind: ConfigMap

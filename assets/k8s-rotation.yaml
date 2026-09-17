@@ -70,6 +70,8 @@ spec:
           name: conjur-certs
         - mountPath: /conjur/podinfo
           name: podinfo
+        - name: tmp
+          mountPath: /tmp
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -82,12 +84,17 @@ spec:
       - emptyDir:
           medium: Memory
         name: conjur-certs
-      - downwardAPI:
+      - projected:
           defaultMode: 420
-          items:
-          - fieldRef:
-              apiVersion: v1
-              fieldPath: metadata.annotations
-            path: annotations
+          sources:
+          - downwardAPI:
+              items:
+              - fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.annotations
+                path: annotations
         name: podinfo
+      - name: tmp
+        emptyDir:
+          sizeLimit: 25Mi
 
