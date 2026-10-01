@@ -95,7 +95,23 @@ fi
 
 fetch_ssl_from_conjur
 
-if [[ "${DEV}" = "false" ]]; then
+if [[ "${LOAD_TEST:-false}" = "true" ]]; then
+  # Load tests require a KinD cluster (metrics-server is KinD-only).
+  if [[ "${KIND}" != "true" ]]; then
+    echo "LOAD_TEST=true requires KIND=true — metrics-server is only installed for KinD clusters." >&2
+    exit 1
+  fi
+  # Install metrics-server so kubectl top is available for resource sampling.
+  # kind_helpers.sh was already sourced above in the KIND block.
+  # In local (non-Docker) mode KUBECONFIG may be unset; fall back to ~/.kube/config.
+  kind_install_metrics_server "${KUBECONFIG:-$HOME/.kube/config}"
+
+  # Run load tests from repo root (Go resolves ./e2e relative to the working dir).
+  # In Docker the repo is at /src; locally resolve via the script's own location.
+  cd "$(git rev-parse --show-toplevel)"
+  export LOAD_TEST=true
+  go test -v -tags e2e -run 'TestLoad' -timeout 90m ./e2e/... 2>&1
+elif [[ "${DEV}" = "false" ]]; then
   pushd ./test/test_cases > /dev/null
     ./run_tests.sh
   popd > /dev/null

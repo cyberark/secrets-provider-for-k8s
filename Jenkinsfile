@@ -111,6 +111,8 @@ pipeline {
     booleanParam(name: 'TEST_KIND_AUTHN_IAM', defaultValue: false, description: 'Run KinD-based authn-iam e2e tests (requires AWS-capable Jenkins executor/IMDS)')
 
     booleanParam(name: 'TEST_KIND_AUTHN_AZURE', defaultValue: false, description: 'Run KinD-based authn-azure e2e tests (requires Azure-capable Jenkins executor/IMDS)')
+
+    booleanParam(name: 'TEST_LOAD', defaultValue: false, description: 'Run KinD resource-profiling load tests for resource sizing')
   }
 
   stages {
@@ -366,6 +368,27 @@ pipeline {
           }
         }
 
+        stage('KinD Load Tests') {
+          when { expression { params.TEST_LOAD == true } }
+          steps {
+            script {
+              INFRAPOOL_EXECUTORV2_AGENT_0.agentSh 'LOAD_TEST=true ./bin/start --docker --oss --kind'
+            }
+          }
+          post {
+            always {
+              script {
+                try {
+                  INFRAPOOL_EXECUTORV2_AGENT_0.agentStash name: 'logs-load-test',
+                    includes: 'deploy/output/load-test-results*.json'
+                } catch (e) {
+                  echo "No load-test results to stash (likely an early test failure): ${e}"
+                }
+              }
+            }
+          }
+        }
+
         stage ("DAP Integration Tests on GKE/Openshift") {
           when { anyOf {
             branch 'main'
@@ -528,6 +551,11 @@ pipeline {
         try {
           unstash 'logs-oss-dap-kind'
         } catch (e) {}
+        if (params.TEST_LOAD) {
+          try {
+            unstash 'logs-load-test'
+          } catch (e) {}
+        }
         try {
           unstash 'logs-dap-gke-ocp'
         } catch (e) {}

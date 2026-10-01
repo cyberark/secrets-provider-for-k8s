@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+
+# load_test — local developer convenience wrapper for the Go load tests.
+# Requires a running KinD cluster with Conjur already deployed (KUBECONFIG set).
+# Produces: deploy/output/load-test-results-<timestamp>.json
+#
+# For CI use, trigger via Jenkins TEST_LOAD=true, which runs:
+#   LOAD_TEST=true ./bin/start --docker --oss --kind
+# That path handles full KinD + Conjur setup via the standard Docker test runner.
+#
+# Usage: ./bin/load_test
+#
+# Required env vars:
+#   APP_NAMESPACE_NAME, CONJUR_NAMESPACE_NAME, AUTHENTICATOR_ID, CONJUR_ACCOUNT
+#   KUBECONFIG (pointing at an already-running KinD cluster with Conjur deployed)
+
+cd "$(dirname "$0")/.."
+
+export LOAD_TEST=true
+
+echo "=== Secrets Provider Load Tests ==="
+echo "APP_NAMESPACE_NAME=${APP_NAMESPACE_NAME:-<unset>}"
+echo
+
+# Run the load tests (reuses the existing e2e build tag)
+cd e2e
+go test -v -tags e2e -run 'TestLoad' -timeout 90m . 2>&1
