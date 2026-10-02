@@ -110,7 +110,7 @@ if [[ "${LOAD_TEST:-false}" = "true" ]]; then
   # In Docker the repo is at /src; locally resolve via the script's own location.
   cd "$(git rev-parse --show-toplevel)"
   export LOAD_TEST=true
-  go test -v -tags e2e -run 'TestLoad' -timeout 90m ./e2e/... 2>&1
+  go test -v -count=1 -tags e2e -run 'TestLoad' -timeout 90m ./e2e/... 2>&1
 elif [[ "${DEV}" = "false" ]]; then
   pushd ./test/test_cases > /dev/null
     ./run_tests.sh

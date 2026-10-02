@@ -18,7 +18,7 @@ import (
 // loadTestConfig configures a single load-test scenario.
 type loadTestConfig struct {
 	RunID            string
-	K8sSecrets       int
+	SecretsPerNS     int      // K8s secrets created in each namespace; also equals the number of unique Conjur variables
 	Namespaces       []string // defaults to []string{SecretsProviderNamespace()}
 	RefreshIntervalS int      // defaults to 10
 }
@@ -37,7 +37,7 @@ func applyLoadTestDefaults(cfg *loadTestConfig) {
 //
 // Flow:
 //  1. Load Conjur policy + seed variables
-//  2. Create K8s secrets (n/len(namespaces) per namespace)
+//  2. Create K8s secrets (SecretsPerNS per namespace)
 //  3. Fill Helm values for standalone mode
 //  4. Start background metrics collector
 //  5. Deploy SP (standalone Deployment)
@@ -54,7 +54,6 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	envConfig := testenv.EnvConf()
 	kubeconfig := envConfig.KubeconfigFile()
 
-	secretsPerNS := cfg.K8sSecrets / len(cfg.Namespaces)
 	id := cfg.RunID + "-"
 	releaseName := id + "secrets-provider"
 	spLabelSelector := fmt.Sprintf("app=%s", releaseName)
@@ -63,11 +62,10 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	// Pre-cleanup: silently wipe any stale load-test Conjur state left by a
 	// previous interrupted run so the policy load starts from a clean slate.
 	_ = deleteLoadTestConjurPolicy(k8sClient)
-	// In multi-namespace scenarios all namespaces share the same secretsPerNS
-	// Conjur variables (v1…vN).  Each namespace creates secretsPerNS K8s
-	// secrets numbered 1…N that each map one distinct Conjur variable, so N
-	// unique variables are sufficient regardless of namespace count.
-	policy := generateLoadTestPolicy(secretsPerNS)
+	// All namespaces share the same cfg.SecretsPerNS Conjur variables (v1…vN).
+	// Each namespace gets cfg.SecretsPerNS K8s secrets that map to those same
+	// variables, so Conjur variable count is independent of namespace count.
+	policy := generateLoadTestPolicy(cfg.SecretsPerNS)
 	if err := loadConjurPolicy(k8sClient, policy, "data/secrets"); err != nil {
 		t.Fatalf("loadConjurPolicy: %v", err)
 	}
@@ -81,7 +79,7 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	}()
 
 	// 2. Seed Conjur variables.
-	if err := seedLoadTestVariables(k8sClient, secretsPerNS); err != nil {
+	if err := seedLoadTestVariables(k8sClient, cfg.SecretsPerNS); err != nil {
 		t.Fatalf("seedLoadTestVariables: %v", err)
 	}
 
@@ -91,17 +89,17 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	// Puma is recovering, every login fails (CAKC015) and the SP exhausts its
 	// retry budget (CSPFK038E) before Conjur comes back, causing the pod to
 	// crash-loop and WaitResourceScaled to time out.
-	t.Logf("waiting for Conjur to be healthy after seeding %d variables...", secretsPerNS)
+	t.Logf("waiting for Conjur to be healthy after seeding %d variables...", cfg.SecretsPerNS)
 	if err := waitForConjurHealthy(k8sClient, 2*time.Minute); err != nil {
 		t.Fatalf("waitForConjurHealthy: %v", err)
 	}
 	t.Logf("Conjur is healthy — deploying SP")
 
-	// 3. Create K8s secrets (secretsPerNS in each namespace).
+	// 3. Create K8s secrets (cfg.SecretsPerNS in each namespace).
 	// Pre-cleanup: use the label-based deleter so stale secrets from a previous
 	// interrupted run are removed regardless of how many were created.
 	_ = deleteAllLoadTestK8sSecrets(ctx, k8sClient, cfg.Namespaces)
-	if err := createLoadTestK8sSecrets(ctx, k8sClient, cfg.Namespaces, secretsPerNS); err != nil {
+	if err := createLoadTestK8sSecrets(ctx, k8sClient, cfg.Namespaces, cfg.SecretsPerNS); err != nil {
 		t.Fatalf("createLoadTestK8sSecrets: %v", err)
 	}
 	// Teardown: label-based delete handles partial-create scenarios (e.g. if
@@ -133,7 +131,11 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 		t.Fatalf("FillHelmChartStandalone: %v", err)
 	}
 
-	// 5. Start background metrics goroutine (polls every 5 s).
+	// 5. Start background metrics collector before SP deployment so that the
+	// initial-sync spike (cold auth + full N-secret fetch + N K8s writes) is
+	// captured alongside the rotation spike.  kubectl top returns errors while
+	// the pod doesn't yet exist; those are silently discarded so pre-pod noise
+	// never corrupts the sample set — only successful readings are appended.
 	metricsCtx, metricsCancel := context.WithCancel(ctx)
 	var allSamples []ResourceSample
 	var samplesMu sync.Mutex
@@ -179,15 +181,19 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	}
 	syncTimeS := time.Since(syncStart).Seconds()
 	t.Logf("initial sync completed in %.1fs", syncTimeS)
+	if len(cfg.Namespaces) > 1 {
+		t.Logf("NOTE: time_to_ready_s reflects primary namespace only (%s); "+
+			"full multi-namespace sync time is captured by rotation_time_s", cfg.Namespaces[0])
+	}
 
-	// 7b. Rotate all Conjur variables and confirm the SP propagates the new
+	// 7c. Rotate all Conjur variables and confirm the SP propagates the new
 	// values within the next refresh cycle.  A single rotation pass is enough
 	// to validate that the standing SP responds correctly to secret changes
 	// under load.
 	const rotatedValue = "load-test-rotated"
 	var rotationTimeS float64
-	t.Logf("rotating %d Conjur variables to %q...", secretsPerNS, rotatedValue)
-	if err := rotateLoadTestVariables(k8sClient, secretsPerNS, rotatedValue); err != nil {
+	t.Logf("rotating %d Conjur variables to %q...", cfg.SecretsPerNS, rotatedValue)
+	if err := rotateLoadTestVariables(k8sClient, cfg.SecretsPerNS, rotatedValue); err != nil {
 		metricsCancel()
 		metricsWg.Wait()
 		t.Fatalf("rotateLoadTestVariables: %v", err)
@@ -196,21 +202,40 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	// rotationTimeS measures SP propagation latency only (last write visible in
 	// Conjur → new value visible in K8s secret), not O(N) sequential write time.
 	rotateStart := time.Now()
-	rotationTimeout := time.Duration(3*cfg.RefreshIntervalS) * time.Second
-	// Check first and last secret in the primary namespace (secrets 1…secretsPerNS).
-	// secretsPerNS (not cfg.K8sSecrets) is the correct bound: all namespaces
-	// share the same variable range v1…vN, so load-test-secret-N is the highest-
-	// numbered secret in any given namespace.
-	if err := waitForLoadTestRotation(k8sClient, cfg.Namespaces[0], rotatedValue, secretsPerNS, rotationTimeout); err != nil {
+	// Allow at least 60 s regardless of RefreshIntervalS: the SP may be at peak
+	// CPU during rotation (exactly what the test measures), so 3 cycles can be
+	// too thin a margin under load.  5 cycles at the configured interval is the
+	// target; 60 s is the floor for very short intervals.
+	rotationTimeout := max(60*time.Second, time.Duration(5*cfg.RefreshIntervalS)*time.Second)
+	// Check first and last namespace to ensure the SP has completed a full cycle
+	// across all namespaces before the steady-state window opens.  Checking only
+	// the primary namespace would allow the steady-state timer to start while the
+	// SP is still mid-cycle writing secrets in later namespaces, understating CPU
+	// in multi-namespace scenarios.
+	if err := waitForLoadTestRotation(k8sClient, cfg.Namespaces[0], rotatedValue, cfg.SecretsPerNS, rotationTimeout); err != nil {
 		metricsCancel()
 		metricsWg.Wait()
-		t.Fatalf("waitForLoadTestRotation: %v", err)
+		t.Fatalf("waitForLoadTestRotation (first ns): %v", err)
 	}
+	if len(cfg.Namespaces) > 1 {
+		lastNS := cfg.Namespaces[len(cfg.Namespaces)-1]
+		if err := waitForLoadTestRotation(k8sClient, lastNS, rotatedValue, cfg.SecretsPerNS, rotationTimeout); err != nil {
+			metricsCancel()
+			metricsWg.Wait()
+			t.Fatalf("waitForLoadTestRotation (last ns %s): %v", lastNS, err)
+		}
+	}
+	// rotationEndTime is the cutoff passed to computeMetricsSummary so that
+	// steady-state statistics use only post-rotation (idle-refresh) samples,
+	// cleanly separating the rotation spike from the baseline.
+	rotationEndTime := time.Now()
 	rotationTimeS = time.Since(rotateStart).Seconds()
-	t.Logf("rotation propagated in %.1fs (SP propagation latency for %d variables)", rotationTimeS, secretsPerNS)
+	t.Logf("rotation propagated in %.1fs across %d namespace(s) for %d variables",
+		rotationTimeS, len(cfg.Namespaces), cfg.SecretsPerNS)
 
-	// 8. Collect steady-state for 3 more refresh cycles.
-	time.Sleep(time.Duration(3*cfg.RefreshIntervalS) * time.Second)
+	// 8. Collect steady-state for 5 more refresh cycles (extended from 3) to give
+	// a statistically stable post-rotation window for requests sizing.
+	time.Sleep(time.Duration(5*cfg.RefreshIntervalS) * time.Second)
 
 	// 9. Stop collector and compute summary.
 	metricsCancel()
@@ -221,24 +246,36 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	copy(samples, allSamples)
 	samplesMu.Unlock()
 
-	summary := computeMetricsSummary(samples)
-	t.Logf("RunID=%s samples=%d peak_cpu=%dm peak_mem=%dMiB ss_cpu=%dm ss_mem=%dMiB",
-		cfg.RunID, len(samples),
-		summary.PeakCPUMillicores, summary.PeakMemoryMiB,
-		summary.SteadyStateCPUMillicores, summary.SteadyStateMemoryMiB)
+	summary := computeMetricsSummary(samples, rotationEndTime)
+	t.Logf("RunID=%s samples=%d(steady=%d) peak_cpu=%dm peak_mem=%dMiB p95_cpu=%dm ss_p50_cpu=%dm ss_p95_mem=%dMiB",
+		cfg.RunID, summary.SampleCount, summary.SteadySampleCount,
+		summary.PeakCPUMillicores, summary.PeakMemoryMiB, summary.P95CPUMillicores,
+		summary.SteadyP50CPUMillicores, summary.SteadyP95MemoryMiB)
+	const minSteadySamples = 15
+	if summary.SteadySampleCount < minSteadySamples {
+		t.Logf("WARNING: only %d steady-state samples collected (want >= %d); "+
+			"P95/P50 estimates may be unreliable — consider increasing RefreshIntervalS or "+
+			"the steady-state collection window", summary.SteadySampleCount, minSteadySamples)
+	}
 
 	result := LoadTestResult{
 		RunID:                    cfg.RunID,
 		Mode:                     "standalone",
-		K8sSecrets:               cfg.K8sSecrets,
+		SecretsPerNS:             cfg.SecretsPerNS,
+		K8sSecrets:               cfg.SecretsPerNS * len(cfg.Namespaces),
 		ConjurVarsPerSecret:      1,
 		RefreshIntervalS:         cfg.RefreshIntervalS,
 		Namespaces:               len(cfg.Namespaces),
 		Timestamp:                time.Now(),
 		PeakCPUMillicores:        summary.PeakCPUMillicores,
 		PeakMemoryMiB:            summary.PeakMemoryMiB,
-		SteadyStateCPUMillicores: summary.SteadyStateCPUMillicores,
-		SteadyStateMemoryMiB:     summary.SteadyStateMemoryMiB,
+		P95CPUMillicores:         summary.P95CPUMillicores,
+		SteadyStateCPUMillicores: summary.SteadyMeanCPUMillicores,
+		SteadyStateMemoryMiB:     summary.SteadyMeanMemoryMiB,
+		SteadyP50CPUMillicores:   summary.SteadyP50CPUMillicores,
+		SteadyP95MemoryMiB:       summary.SteadyP95MemoryMiB,
+		SampleCount:              summary.SampleCount,
+		SteadySampleCount:        summary.SteadySampleCount,
 		TimeToReadyS:             &syncTimeS,
 		RotationTimeS:            &rotationTimeS,
 	}
@@ -258,9 +295,9 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 // Call this at the top of every TestLoad* function. Without this guard, the
 // regular E2E test runner (run_tests.sh, which uses `go test ./e2e/...` with
 // no -run filter) would execute the load tests inside the main suite:
-//   • 150 Conjur variables land in data/secrets/lt/ — the pre-deployed SP
+//   - 150 Conjur variables land in data/secrets/lt/ — the pre-deployed SP
 //     tries to sync them, causing "request too large" errors and wrong counts.
-//   • The load test deploys a second SP Helm release into the same namespace,
+//   - The load test deploys a second SP Helm release into the same namespace,
 //     conflicting with the pre-deployed one and timing out.
 //
 // The load-test runner (run_with_summon.sh / bin/load_test) already passes
@@ -272,52 +309,95 @@ func skipUnlessLoadTest(t *testing.T) {
 	}
 }
 
-// TestLoadStandalone150 profiles standalone SP managing 150 K8s secrets.
-func TestLoadStandalone150(t *testing.T) {
-	skipUnlessLoadTest(t)
-	runStandaloneLoad(t, loadTestConfig{
-		RunID:            "s-150",
-		K8sSecrets:       150,
-		RefreshIntervalS: 10,
-	})
+// standaloneScenario configures one entry of the standalone load-test matrix.
+// Add a row to standaloneScenarios to introduce a new permutation.
+type standaloneScenario struct {
+	RunID            string
+	SecretsPerNS     int // K8s secrets per namespace; also equals the number of unique Conjur variables
+	ExtraNSCount     int // additional namespaces beyond the primary; 0 = single-namespace
+	RefreshIntervalS int // 0 → defaults to 10 via applyLoadTestDefaults
 }
 
-// TestLoadStandalone150MultiNS profiles standalone SP managing 150 K8s secrets
-// distributed evenly across 5 namespaces (20 per namespace).
+// standaloneScenarios is the complete standalone load-test matrix.
+// Run a specific scenario with: -run 'TestLoadStandalone/s-1ns-150'
 //
-// NOTE: The SP ClusterRole/ClusterRoleBinding for cross-namespace secret access
-// must be provisioned by the Helm chart (standalone mode with NAMESPACE_ALLOWLIST).
-// This test only creates the namespaces; RBAC is chart-managed.
-func TestLoadStandalone150MultiNS(t *testing.T) {
+// Two independent axes are exercised:
+//
+//   - Secret-count axis (single namespace): SecretsPerNS drives both the
+//     number of K8s secrets and the number of unique Conjur variables. Varying
+//     it with a fixed namespace count isolates SP read/write throughput.
+//
+//   - Namespace-count axis: ExtraNSCount is scaled while SecretsPerNS is held
+//     constant, so total K8s secrets grow with namespace count. All namespaces
+//     share the same Conjur variable pool (v1…vN), so Conjur fetch volume stays
+//     fixed. Any resource difference isolates namespace-enumeration overhead
+//     (NAMESPACE_ALLOWLIST processing, ClusterRole scope) from secret volume.
+//
+// Naming convention: s-{nsCount}ns-{secretsPerNS}
+// Extra namespace names are derived from RunID so they are unique across
+// scenarios and never collide with namespaces still Terminating from a prior run.
+var standaloneScenarios = []standaloneScenario{
+	// Secret-count axis (1 namespace, SecretsPerNS varies).
+	// Total K8s secrets = SecretsPerNS × 1. Conjur vars = SecretsPerNS.
+	{RunID: "s-1ns-10", SecretsPerNS: 10, ExtraNSCount: 0},   // baseline / fast regression gate
+	{RunID: "s-1ns-50", SecretsPerNS: 50, ExtraNSCount: 0},   // mid-range
+	{RunID: "s-1ns-150", SecretsPerNS: 150, ExtraNSCount: 0}, // high-end
+
+	// Namespace-count axis (SecretsPerNS=10, NS count varies).
+	// Total K8s secrets scales with NS; Conjur vars stay fixed at 10.
+	{RunID: "s-5ns-10", SecretsPerNS: 10, ExtraNSCount: 4},   // 5 ns ×  10/ns =  50 total
+	{RunID: "s-50ns-10", SecretsPerNS: 10, ExtraNSCount: 49}, // 50 ns × 10/ns = 500 total
+
+	// Combined: high SecretsPerNS with multi-namespace.
+	// Total K8s secrets = 150 × 5 = 750. Conjur vars = 150.
+	{RunID: "s-5ns-150", SecretsPerNS: 150, ExtraNSCount: 4}, // 5 ns × 150/ns = 750 total
+}
+
+// TestLoadStandalone runs every scenario in standaloneScenarios as a sub-test.
+//
+// NOTE: Sub-tests are NOT run in parallel — each scenario deploys its own SP
+// Helm release and would conflict with a concurrent neighbour in the same
+// cluster.  The SP ClusterRole/ClusterRoleBinding for cross-namespace secret
+// access must be provisioned by the Helm chart (standalone mode with
+// NAMESPACE_ALLOWLIST); this function only creates/destroys the namespaces.
+func TestLoadStandalone(t *testing.T) {
 	skipUnlessLoadTest(t)
-	ns := SecretsProviderNamespace()
-	extraNSes := []string{
-		ns + "-load-ns2",
-		ns + "-load-ns3",
-		ns + "-load-ns4",
-		ns + "-load-ns5",
-	}
+	for _, sc := range standaloneScenarios {
+		sc := sc
+		t.Run(sc.RunID, func(t *testing.T) {
+			ns := SecretsProviderNamespace()
+			var namespaces []string // nil → applyLoadTestDefaults uses primary NS only
 
-	// Create extra namespaces (AlreadyExists is not an error).
-	for _, extraNS := range extraNSes {
-		if err := EnsureNamespace(k8sClient, extraNS); err != nil {
-			t.Fatalf("EnsureNamespace %s: %v", extraNS, err)
-		}
-	}
-	defer func() {
-		for _, extraNS := range extraNSes {
-			if err := DeleteNamespaceIgnoringNotFound(k8sClient, extraNS); err != nil {
-				t.Logf("DeleteNamespace %s: %v", extraNS, err)
+			if sc.ExtraNSCount > 0 {
+				extras := make([]string, sc.ExtraNSCount)
+				for i := range extras {
+					extras[i] = fmt.Sprintf("%s-ld-%s-%d", ns, sc.RunID, i+2)
+				}
+				// Register cleanup before the creation loop so a t.Fatalf below
+				// doesn't leak namespaces (Goexit only runs registered cleanups).
+				t.Cleanup(func() {
+					for _, extraNS := range extras {
+						if err := DeleteNamespaceIgnoringNotFound(k8sClient, extraNS); err != nil {
+							t.Logf("DeleteNamespace %s: %v", extraNS, err)
+						}
+					}
+				})
+				for _, extraNS := range extras {
+					if err := EnsureNamespace(k8sClient, extraNS); err != nil {
+						t.Fatalf("EnsureNamespace %s: %v", extraNS, err)
+					}
+				}
+				namespaces = append([]string{ns}, extras...)
 			}
-		}
-	}()
 
-	runStandaloneLoad(t, loadTestConfig{
-		RunID:            "s-150-5ns",
-		K8sSecrets:       150,
-		Namespaces:       append([]string{ns}, extraNSes...),
-		RefreshIntervalS: 10,
-	})
+			runStandaloneLoad(t, loadTestConfig{
+				RunID:            sc.RunID,
+				SecretsPerNS:     sc.SecretsPerNS,
+				Namespaces:       namespaces,
+				RefreshIntervalS: sc.RefreshIntervalS,
+			})
+		})
+	}
 }
 
 // dumpLoadTestPodDiagnostics captures kubectl output for the given label

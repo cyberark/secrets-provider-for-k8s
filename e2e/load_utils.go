@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,27 +39,51 @@ type ResourceSample struct {
 
 // MetricsSummary summarises peak and steady-state resource usage from a series of samples.
 type MetricsSummary struct {
-	PeakCPUMillicores        int64
-	PeakMemoryMiB            int64
-	SteadyStateCPUMillicores int64 // mean of the latter half of samples (skips startup spike)
-	SteadyStateMemoryMiB     int64
+	// Spike / limit sizing — derived from all samples across the full measurement window
+	// (initial sync through end of steady-state collection).
+	PeakCPUMillicores int64 // all-time max sample; useful for understanding worst-case burst
+	PeakMemoryMiB     int64 // all-time max sample; basis for resources.limits.memory
+	P95CPUMillicores  int64 // P95 across all samples; basis for resources.limits.cpu
+
+	// Steady-state / request sizing — post-rotation samples only (or latter-half fallback).
+	SteadyP50CPUMillicores  int64 // median CPU in steady window; basis for resources.requests.cpu
+	SteadyP95MemoryMiB      int64 // P95 memory in steady window; basis for resources.requests.memory
+	SteadyMeanCPUMillicores int64 // mean CPU (kept for trend / regression tracking)
+	SteadyMeanMemoryMiB     int64 // mean memory (kept for trend / regression tracking)
+
+	SampleCount       int // total samples collected across entire measurement window
+	SteadySampleCount int // samples in the post-rotation steady-state window
 }
 
 // LoadTestResult captures the outcome of a single load-test scenario.
 type LoadTestResult struct {
 	RunID                    string    `json:"run_id"`
 	Mode                     string    `json:"mode"` // "standalone" or "sidecar"
-	K8sSecrets               int       `json:"k8s_secrets"`
+	SecretsPerNS             int       `json:"secrets_per_ns"`             // K8s secrets per namespace (= unique Conjur variables)
+	K8sSecrets               int       `json:"k8s_secrets"`                // total K8s secrets across all namespaces (SecretsPerNS × Namespaces)
 	ConjurVarsPerSecret      int       `json:"conjur_vars_per_secret"`
 	RefreshIntervalS         int       `json:"refresh_interval_s"`
 	Namespaces               int       `json:"namespaces"`
 	Timestamp                time.Time `json:"timestamp"`
-	PeakCPUMillicores        int64     `json:"peak_cpu_millicores"`
-	PeakMemoryMiB            int64     `json:"peak_memory_mib"`
-	SteadyStateCPUMillicores int64     `json:"steady_state_cpu_millicores,omitempty"`
-	SteadyStateMemoryMiB     int64     `json:"steady_state_memory_mib,omitempty"`
-	TimeToReadyS             *float64  `json:"time_to_ready_s,omitempty"`
-	RotationTimeS            *float64  `json:"rotation_time_s,omitempty"`
+	// Spike / limit sizing (all-window samples).
+	PeakCPUMillicores int64 `json:"peak_cpu_millicores"`
+	PeakMemoryMiB     int64 `json:"peak_memory_mib"`
+	P95CPUMillicores  int64 `json:"p95_cpu_millicores,omitempty"`
+	// Steady-state / request sizing (post-rotation samples only).
+	SteadyStateCPUMillicores int64 `json:"steady_state_cpu_millicores,omitempty"` // mean; kept for backward compat
+	SteadyStateMemoryMiB     int64 `json:"steady_state_memory_mib,omitempty"`     // mean; kept for backward compat
+	SteadyP50CPUMillicores   int64 `json:"steady_p50_cpu_millicores,omitempty"`
+	SteadyP95MemoryMiB       int64 `json:"steady_p95_memory_mib,omitempty"`
+	// Sample counts.
+	SampleCount       int `json:"sample_count,omitempty"`
+	SteadySampleCount int `json:"steady_sample_count,omitempty"`
+	// Timing.
+	// TimeToReadyS is the elapsed time from SP deployment to the first observed
+	// secret write in the *primary* namespace only.  In multi-namespace scenarios
+	// this understates the full initial-sync time (all namespaces synced); see
+	// RotationTimeS for an end-to-end propagation signal that covers all namespaces.
+	TimeToReadyS  *float64 `json:"time_to_ready_s,omitempty"`
+	RotationTimeS *float64 `json:"rotation_time_s,omitempty"`
 }
 
 // generateLoadTestPolicy returns a Conjur policy YAML to be loaded into the
@@ -117,7 +143,9 @@ func runConjurPolicyLoad(client klient.Client, policyYAML, branch string, replac
 	// not persisted across pod restarts). Re-login using CONJUR_ADMIN_PASSWORD if
 	// available; otherwise fall through and rely on whatever .netrc is present.
 	if adminPassword := os.Getenv("CONJUR_ADMIN_PASSWORD"); adminPassword != "" {
-		loginCmd := exec.Command(
+		loginCtx, loginCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer loginCancel()
+		loginCmd := exec.CommandContext(loginCtx,
 			"kubectl", "exec",
 			"-n", ConjurNamespace(), pod.Name,
 			"-c", ConjurCLIContainer,
@@ -266,8 +294,11 @@ func createLoadTestK8sSecrets(ctx context.Context, client klient.Client, namespa
 //
 // This is the preferred cleanup path for the regular E2E TestMain setup because
 // it works even when the previous load-test run used a different secret count.
-// Errors for namespaces that do not exist are ignored; other errors are
-// collected and returned as a single combined error.
+// All errors are collected and returned as a single combined error; the caller
+// is responsible for deciding whether to treat them as fatal.  In particular,
+// namespace-not-found errors are NOT silently ignored — callers that invoke
+// this as a pre-cleanup step (e.g. TestMain setup) should treat the return
+// value as non-fatal and log it rather than failing the test.
 func deleteAllLoadTestK8sSecrets(ctx context.Context, client klient.Client, namespaces []string) error {
 	clientset, err := kubernetes.NewForConfig(client.RESTConfig())
 	if err != nil {
@@ -404,15 +435,37 @@ func samplePodMetrics(kubeconfig, namespace, labelSelector string) (ResourceSamp
 	}, nil
 }
 
-// computeMetricsSummary computes peak and steady-state from samples.
-// Steady-state = mean of the latter half of samples (skips startup spike).
-// If len(samples) < 2, the entire slice is used for steady-state.
-func computeMetricsSummary(samples []ResourceSample) MetricsSummary {
+// percentileInt64 returns the p-th percentile (0–100) of vals using the nearest-rank method.
+// vals is sorted in-place — callers must not share this slice with other code after this call.
+// Returns 0 for an empty slice.
+func percentileInt64(vals []int64, p float64) int64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	idx := int(math.Ceil(p/100.0*float64(len(vals)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	return vals[idx]
+}
+
+// computeMetricsSummary computes peak, P95, and steady-state statistics from samples.
+//
+// steadyCutoff marks the boundary between the spike window (initial sync + rotation) and
+// the steady-state window (post-rotation idle). Only samples with At > steadyCutoff are
+// used for steady-state statistics. If steadyCutoff is zero or no samples fall after it,
+// the function falls back to the latter half of all samples.
+func computeMetricsSummary(samples []ResourceSample, steadyCutoff time.Time) MetricsSummary {
 	if len(samples) == 0 {
 		return MetricsSummary{}
 	}
 
-	var summary MetricsSummary
+	summary := MetricsSummary{SampleCount: len(samples)}
+
+	// All-samples pass: peak and P95 CPU across the full measurement window
+	// (initial sync + rotation + steady state).
+	allCPU := make([]int64, 0, len(samples))
 	for _, s := range samples {
 		if s.CPUMillicores > summary.PeakCPUMillicores {
 			summary.PeakCPUMillicores = s.CPUMillicores
@@ -420,24 +473,44 @@ func computeMetricsSummary(samples []ResourceSample) MetricsSummary {
 		if s.MemoryMiB > summary.PeakMemoryMiB {
 			summary.PeakMemoryMiB = s.MemoryMiB
 		}
+		allCPU = append(allCPU, s.CPUMillicores)
 	}
+	summary.P95CPUMillicores = percentileInt64(allCPU, 95)
 
-	// Steady-state: mean of the latter half (or all samples if < 2)
-	start := len(samples) / 2
-	if len(samples) < 2 {
-		start = 0
+	// Steady-state pass: post-rotation samples only (or latter-half fallback).
+	var steadySamples []ResourceSample
+	if !steadyCutoff.IsZero() {
+		for _, s := range samples {
+			if s.At.After(steadyCutoff) {
+				steadySamples = append(steadySamples, s)
+			}
+		}
 	}
-	steadySamples := samples[start:]
+	if len(steadySamples) == 0 {
+		// Fallback: latter half of all samples (skips initial-sync / rotation spike).
+		start := len(samples) / 2
+		if len(samples) < 2 {
+			start = 0
+		}
+		steadySamples = samples[start:]
+	}
+	summary.SteadySampleCount = len(steadySamples)
 
+	steadyCPU := make([]int64, 0, len(steadySamples))
+	steadyMem := make([]int64, 0, len(steadySamples))
 	var totalCPU, totalMem int64
 	for _, s := range steadySamples {
+		steadyCPU = append(steadyCPU, s.CPUMillicores)
+		steadyMem = append(steadyMem, s.MemoryMiB)
 		totalCPU += s.CPUMillicores
 		totalMem += s.MemoryMiB
 	}
 	n := int64(len(steadySamples))
 	if n > 0 {
-		summary.SteadyStateCPUMillicores = totalCPU / n
-		summary.SteadyStateMemoryMiB = totalMem / n
+		summary.SteadyMeanCPUMillicores = totalCPU / n
+		summary.SteadyMeanMemoryMiB = totalMem / n
+		summary.SteadyP50CPUMillicores = percentileInt64(steadyCPU, 50)
+		summary.SteadyP95MemoryMiB = percentileInt64(steadyMem, 95)
 	}
 
 	return summary
