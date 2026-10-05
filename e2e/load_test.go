@@ -233,9 +233,11 @@ func runStandaloneLoad(t *testing.T, cfg loadTestConfig) {
 	t.Logf("rotation propagated in %.1fs across %d namespace(s) for %d variables",
 		rotationTimeS, len(cfg.Namespaces), cfg.SecretsPerNS)
 
-	// 8. Collect steady-state for 5 more refresh cycles (extended from 3) to give
-	// a statistically stable post-rotation window for requests sizing.
-	time.Sleep(time.Duration(5*cfg.RefreshIntervalS) * time.Second)
+	// 8. Collect steady-state for 8 more refresh cycles to give a statistically
+	// stable post-rotation window for requests sizing.  At the default 5 s
+	// sampling rate: 8 cycles × RefreshIntervalS seconds ÷ 5 s/sample ≥ 16
+	// samples, which exceeds the minSteadySamples = 15 threshold.
+	time.Sleep(time.Duration(8*cfg.RefreshIntervalS) * time.Second)
 
 	// 9. Stop collector and compute summary.
 	metricsCancel()
