@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine3.22
+FROM golang:1.27-alpine3.24
 LABEL maintainer="CyberArk Software Ltd."
 LABEL id="secrets-provider-for-k8s-test-runner"
 

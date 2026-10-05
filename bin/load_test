@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+
+# load_test — local developer convenience wrapper for the Go load tests.
+# Requires a running KinD cluster with Conjur already deployed (KUBECONFIG set).
+# Produces: deploy/output/load-test-results-<timestamp>.json
+#
+# For CI use, trigger via Jenkins TEST_LOAD=true, which runs:
+#   LOAD_TEST=true ./bin/start --docker --oss --kind
+# That path handles full KinD + Conjur setup via the standard Docker test runner.
+#
+# Usage: ./bin/load_test
+#
+# Required env vars:
+#   APP_NAMESPACE_NAME, CONJUR_NAMESPACE_NAME, AUTHENTICATOR_ID, CONJUR_ACCOUNT
+#   KUBECONFIG (pointing at an already-running KinD cluster with Conjur deployed)
+#
+# Prerequisites:
+#   metrics-server must be running in the cluster — kubectl top (used for resource
+#   sampling) silently discards errors when metrics-server is absent, leaving 0
+#   samples and an empty results file.  If you provisioned the cluster with
+#   LOAD_TEST=true ./bin/start, metrics-server was installed automatically.
+#   For a hand-built cluster, install it first via deploy/kind_helpers.sh.
+#
+# Optional env vars:
+#   LOAD_TEST_TIMEOUT — go test -timeout value (default: 90m)
+#
+# For Conjur-managed credentials, use run_with_summon.sh instead of this script.
+
+cd "$(dirname "$0")/.."
+
+export LOAD_TEST=true
+
+echo "=== Secrets Provider Load Tests ==="
+echo "APP_NAMESPACE_NAME=${APP_NAMESPACE_NAME:-<unset>}"
+echo
+
+# Run the load tests (reuses the existing e2e build tag)
+cd e2e
+go test -v -count=1 -tags e2e -run 'TestLoad' -timeout "${LOAD_TEST_TIMEOUT:-90m}" . 2>&1

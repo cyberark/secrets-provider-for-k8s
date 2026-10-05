@@ -134,3 +134,24 @@ kind_load_image() {
 
   return 1
 }
+
+kind_install_metrics_server() {
+  local kubeconfig="${1:?kubeconfig path required}"
+  # Pin to a specific metrics-server release to avoid silent breakage when a new
+  # release drops that is incompatible with the KinD Kubernetes version in use.
+  # Update this value when upgrading the KinD k8s node image.
+  local version="${METRICS_SERVER_VERSION:-v0.7.2}"
+  echo "Installing metrics-server ${version} into KinD cluster..."
+
+  KUBECONFIG="$kubeconfig" kubectl apply -f \
+    "https://github.com/kubernetes-sigs/metrics-server/releases/download/${version}/components.yaml"
+
+  # --kubelet-insecure-tls is required for KinD because kubelet uses self-signed certs
+  KUBECONFIG="$kubeconfig" kubectl patch deployment metrics-server -n kube-system \
+    --type='json' \
+    -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+
+  KUBECONFIG="$kubeconfig" kubectl rollout status deployment/metrics-server \
+    -n kube-system --timeout=120s
+  echo "metrics-server is ready"
+}

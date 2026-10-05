@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -32,6 +33,29 @@ func TestMain(m *testing.M) {
 
 	testenv.Setup(
 		func(ctx context.Context, cfg *envconf.Config) (context.Context, error) {
+			if os.Getenv("LOAD_TEST") == "true" {
+				return ctx, nil // load tests deploy their own SP instances
+			}
+
+			// Pre-cleanup: remove any stale load-test Conjur variables and K8s
+			// secrets left by a previous interrupted run.  If load-test state
+			// persists when the regular suite starts, the pre-deployed SP will try
+			// to sync the extra secrets, producing "request too large" errors and
+			// wrong secret-count assertions.
+			//
+			// deleteLoadTestConjurPolicy is idempotent — it replaces the
+			// data/secrets/lt branch with an empty policy (no-op if absent).
+			// deleteAllLoadTestK8sSecrets uses a label selector so it works even
+			// when a previous run used a different secret count.
+			if err := deleteLoadTestConjurPolicy(k8sClient); err != nil {
+				// Non-fatal: log and continue; the Conjur lt branch may simply not
+				// exist yet on a fresh cluster.
+				fmt.Printf("[setup] pre-cleanup deleteLoadTestConjurPolicy: %v\n", err)
+			}
+			if err := deleteAllLoadTestK8sSecrets(ctx, k8sClient, []string{SecretsProviderNamespace()}); err != nil {
+				fmt.Printf("[setup] pre-cleanup deleteAllLoadTestK8sSecrets: %v\n", err)
+			}
+
 			spPod, err := FetchPodWithLabelSelector(k8sClient, SecretsProviderNamespace(), SPLabelSelector)
 			if err != nil {
 				return ctx, err

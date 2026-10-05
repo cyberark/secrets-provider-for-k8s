@@ -189,6 +189,7 @@ runDockerCommand() {
     -e TEST_NAME_PREFIX
     -e CONJUR_DEPLOYMENT
     -e RUN_IN_DOCKER
+    -e LOAD_TEST
     -e SUMMON_ENV
     -e "HOST_REPO_ROOT=$host_repo_root"
     -e "IMAGE_PULL_SECRET=${IMAGE_PULL_SECRET:-}"

@@ -6,7 +6,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [1.11.2] - 2026-09-15
+## [1.11.2] - 2026-10-01
+
+### Security
+- Updated dependencies to address known CVEs.
 
 ### Changed
 - Charts and manifests updated to mount /tmp as needed for authn-k8s
