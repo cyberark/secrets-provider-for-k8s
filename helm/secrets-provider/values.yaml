@@ -59,6 +59,29 @@ secretsProvider:
   # Optional: Name of image pull secret, if Secrets Provider image is in private repository
   imagePullSecret:
 
+  # Resource requests and limits for the Secrets Provider container.
+  #
+  # Defaults are derived from standalone-mode load-test benchmarks (10s refresh interval):
+  #   Scenario                         Peak CPU   Peak memory
+  #   1 namespace,  10–150 K8s secrets  93–98m     11–14 MiB
+  #   5 namespaces, 10–150 secrets/ns  153–168m    11–19 MiB
+  #   50 namespaces, 10 secrets/ns       239m        16 MiB   ← approaches 250m limit
+  #
+  # CPU scales primarily with namespace count, not secret count. Memory is flat
+  # across all scenarios and well within the 64Mi limit.
+  #
+  # Increase limits.cpu for deployments with many watched namespaces (roughly ≥10)
+  # or refresh intervals shorter than 30s. The 250m default provides comfortable
+  # headroom for typical single- or low-namespace deployments.
+  # Increase limits.memory only if managing very large individual secret payloads.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 20Mi
+    limits:
+      cpu: 250m
+      memory: 64Mi
+
 # OPTIONAL: Additional labels to apply to Job resource.
 labels: {}
 annotations: {}

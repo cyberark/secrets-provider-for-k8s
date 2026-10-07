@@ -75,6 +75,10 @@ helm upgrade --install my-secrets-provider ./helm/secrets-provider \
   workloads consuming updated Kubernetes Secrets (default false).
 - `reloader.reloader.watchGlobally=true`: required when allowlist includes multiple
   namespaces, so Reloader can watch all relevant workload targets.
+- `secretsProvider.resources`: CPU and memory requests/limits for the Secrets Provider
+  container. Defaults are derived from load-test benchmarks; see the inline comments in
+  `values.yaml` for the benchmark table. Increase `limits.cpu` for deployments with many
+  watched namespaces (roughly ≥ 10) or refresh intervals shorter than 30s.
 
 When not using `conjurConnConfigMap`, set these explicit values:
 `environment.conjur.account`, `environment.conjur.applianceUrl`,
@@ -124,6 +128,13 @@ containers:
         value: "k8s_secrets"
       - name: SERVER_ADDRESS
         value: ":8080"
+    resources:
+      requests:
+        cpu: 50m
+        memory: 20Mi
+      limits:
+        cpu: 250m
+        memory: 64Mi
     ports:
       - name: probes
         containerPort: 8080

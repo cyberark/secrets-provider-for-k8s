@@ -63,6 +63,13 @@ spec:
           capabilities:
             drop:
               - all
+        resources:
+          requests:
+            cpu: 50m
+            memory: 20Mi
+          limits:
+            cpu: 250m
+            memory: 64Mi
       volumes:
         - name: conjur-status
           emptyDir:
