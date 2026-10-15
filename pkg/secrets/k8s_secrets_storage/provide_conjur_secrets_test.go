@@ -20,7 +20,6 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
 	filetemplates "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
 	k8sStorageMocks "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage/mocks"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
 )
 
 var testConjurSecrets = map[string]string{
@@ -111,6 +110,14 @@ func assertErrorContains(expErrStr string, expectUpdated bool) assertFunc {
 
 func assertSecretsUpdated(expK8sSecrets expectedK8sSecrets,
 	expMissingValues expectedMissingValues, expectError bool) assertFunc {
+	return assertSecretsUpdatedExpecting(true, expK8sSecrets, expMissingValues, expectError)
+}
+
+// assertSecretsUpdatedExpecting is like assertSecretsUpdated but lets the caller
+// specify whether a write was expected to happen, for cases where the live
+// K8s Secret content already matches the desired Conjur values.
+func assertSecretsUpdatedExpecting(expectUpdated bool, expK8sSecrets expectedK8sSecrets,
+	expMissingValues expectedMissingValues, expectError bool) assertFunc {
 	return func(t *testing.T, mocks testMocks, updated bool,
 		err error, desc string) {
 
@@ -118,7 +125,7 @@ func assertSecretsUpdated(expK8sSecrets expectedK8sSecrets,
 			assert.Error(t, err, desc)
 		} else {
 			assert.NoError(t, err, desc)
-			assert.True(t, updated, desc)
+			assert.Equal(t, expectUpdated, updated, desc)
 		}
 
 		// Check that K8s Secrets contain expected Conjur secret values
@@ -1471,6 +1478,39 @@ func TestSecretsContentChanges(t *testing.T) {
 		expectedMissingValues{}, false)(t, mocks, update, err, desc)
 }
 
+// TestNoWriteOnColdStartWhenLiveSecretAlreadyMatches verifies that a brand
+// new K8sProvider (simulating a pod/process restart, with no in-memory
+// history of prior cycles) does not rewrite a K8s Secret whose live Data
+// already matches the current Conjur values, even on its very first
+// Provide() call.
+func TestNoWriteOnColdStartWhenLiveSecretAlreadyMatches(t *testing.T) {
+	k8sSecrets := k8sStorageMocks.K8sSecrets{
+		"k8s-secret1": {
+			"conjur-map": {"secret1": "conjur/var/path1"},
+		},
+	}
+	requiredSecrets := []string{"k8s-secret1"}
+	mocks := newTestMocks()
+	for secretName, secretData := range k8sSecrets {
+		mocks.kubeClient.AddSecret(secretName, map[string]string{}, secretData)
+	}
+
+	// First provider populates the K8s Secret with the correct Conjur value.
+	firstProvider := mocks.newProvider(requiredSecrets)
+	updated, err := firstProvider.Provide()
+	assert.NoError(t, err)
+	assert.True(t, updated, "expected initial write to populate the Secret")
+
+	// A second, entirely fresh provider (no carried-over in-memory state)
+	// against the same, already-correct live Secret should not write again.
+	mocks.logger.ClearDebug()
+	secondProvider := mocks.newProvider(requiredSecrets)
+	updated, err = secondProvider.Provide()
+	assert.NoError(t, err)
+	assert.False(t, updated, "cold-started provider should not rewrite an already-correct Secret")
+	assert.True(t, mocks.logger.DebugWasLogged("CSPFK016D"))
+}
+
 func TestProvideSanitization(t *testing.T) {
 	testCases := []struct {
 		desc             string
@@ -1640,7 +1680,9 @@ func TestProvideSanitization(t *testing.T) {
 			retrieveErrorMsg: "",                           // No error, since we're using fetch all
 			deleteSecrets:    []string{"conjur/var/path2"}, // Remove a secret
 			asserts: []assertFunc{
-				assertSecretsUpdated(
+				// With sanitize disabled, dropping a Conjur secret leaves every
+				// managed K8s Secret key unchanged, so no write should happen.
+				assertSecretsUpdatedExpecting(false,
 					expectedK8sSecrets{
 						// Should have all secrets, even the deleted one
 						"k8s-secret1": {
@@ -1963,8 +2005,7 @@ func TestUpdateRequiredK8sSecretsWithCleanupRemovesKeys(t *testing.T) {
 				},
 			},
 		},
-		traceContext:         context.Background(),
-		prevSecretsChecksums: map[string]utils.Checksum{},
+		traceContext: context.Background(),
 	}
 
 	tracer := trace.NewOtelTracer(otel.Tracer("test"))

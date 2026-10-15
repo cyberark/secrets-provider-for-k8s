@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Charts and manifests updated to mount /tmp as needed for authn-k8s
 - Charts and manifests updated to use projected downwardAPI data by default
+- Replace In-Memory Checksum Cache with Live K8s Secret Comparison. CNJR-15673
 
 ## [1.11.1] - 2026-08-03
 
