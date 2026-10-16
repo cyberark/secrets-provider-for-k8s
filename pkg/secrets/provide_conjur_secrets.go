@@ -45,13 +45,13 @@ type ProviderConfig struct {
 // ProviderFunc describes a function type responsible for providing secrets to
 // an unspecified target. It returns either an error, or a flag that indicates
 // whether any target secret files or Kubernetes Secrets have been updated.
-type ProviderFunc func() (updated bool, err error)
+type ProviderFunc func(ctx context.Context) (updated bool, err error)
 
 // K8sSecretsCleaner removes keys that were deleted from a K8s Secret's
 // conjur-map. It is implemented by *k8ssecretsstorage.K8sProvider and used to
 // handle informer update events.
 type K8sSecretsCleaner interface {
-	ProvideWithCleanup(keysToRemove map[string][]string) (bool, error)
+	ProvideWithCleanup(ctx context.Context, keysToRemove map[string][]string) (bool, error)
 	GetRemovedKeys(oldSecret, newSecret *v1.Secret) map[string][]string
 	MergeReAddedKeys(keysToRemoveCumulative map[string][]string, oldSecret, newSecret *v1.Secret) map[string][]string
 }
@@ -65,18 +65,16 @@ type Provider struct {
 
 // ProviderFactory defines a function type for creating a Provider given a
 // RetrieveSecretsFunc and ProviderConfig.
-type ProviderFactory func(traceContext context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig ProviderConfig) (Provider, []error)
+type ProviderFactory func(secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig ProviderConfig) (Provider, []error)
 
 // NewProviderForType returns a Provider responsible for providing secrets in a given mode.
 func NewProviderForType(
-	traceContext context.Context,
 	secretsRetrieverFunc conjur.RetrieveSecretsFunc,
 	providerConfig ProviderConfig,
 ) (Provider, []error) {
 	switch providerConfig.StoreType {
 	case config.K8s:
 		provider := k8ssecretsstorage.NewProvider(
-			traceContext,
 			secretsRetrieverFunc,
 			providerConfig.CommonProviderConfig.SanitizeEnabled,
 			providerConfig.K8sProviderConfig,
@@ -91,7 +89,6 @@ func NewProviderForType(
 		if err != nil {
 			return Provider{}, err
 		}
-		provider.SetTraceContext(traceContext)
 		return Provider{Provide: provider.Provide}, nil
 	default:
 		return Provider{}, []error{fmt.Errorf(
@@ -107,15 +104,15 @@ func NewProviderForType(
 type OnRetryFunc func(err error)
 
 // RetryableSecretProvider returns a new ProviderFunc, which wraps the provided ProviderFunc
-// in a limitedBackOff-restricted Retry call. Retrying stops when ctx is cancelled.
+// in a limitedBackOff-restricted Retry call. Retrying stops when the context passed to the
+// returned ProviderFunc is cancelled.
 func RetryableSecretProvider(
-	ctx context.Context,
 	retryInterval time.Duration,
 	retryCountLimit int,
 	provideSecrets ProviderFunc,
 	onRetry OnRetryFunc,
 ) ProviderFunc {
-	return func() (bool, error) {
+	return func(ctx context.Context) (bool, error) {
 		// Each call gets its own backoff, since periodic and informer-triggered
 		// refreshes may call this concurrently
 		limitedBackOff := utils.NewLimitedBackOff(
@@ -127,7 +124,7 @@ func RetryableSecretProvider(
 		var retErr error
 
 		op := func() error {
-			updated, retErr = provideSecrets()
+			updated, retErr = provideSecrets(ctx)
 			return retErr
 		}
 
@@ -198,7 +195,6 @@ func RunSecretsProvider(
 	// call blocks—otherwise setReady(err) would never be reached)
 	if cfg.RetryInterval > 0 {
 		provideSecrets = RetryableSecretProvider(
-			ctx,
 			cfg.RetryInterval,
 			cfg.RetryCountLimit,
 			provideSecrets,
@@ -211,7 +207,7 @@ func RunSecretsProvider(
 	}
 
 	runOnce := cfg.Mode.RunsOnce()
-	_, err := provideSecrets()
+	_, err := provideSecrets(ctx)
 	if err != nil && runOnce {
 		// Return immediately upon error, except when running in sidecar/standalone mode
 		// In these modes the error may fixable without a container restart
@@ -338,7 +334,7 @@ func periodicSecretProvider(
 			if ctx.Err() != nil {
 				return
 			}
-			updated, err := provideSecrets()
+			updated, err := provideSecrets(ctx)
 			cfg.onSetReady(err)
 
 			if err == nil && updated {
@@ -381,10 +377,10 @@ func informerTriggeredProvider(
 		// ProvideWithCleanup is not wrapped with retry logic in the way the provideSecrets func is, so it will only
 		// attempt once if keys need removing
 		if len(keysToRemoveCumulative) > 0 {
-			updated, err = cfg.cleaner.ProvideWithCleanup(keysToRemoveCumulative)
+			updated, err = cfg.cleaner.ProvideWithCleanup(ctx, keysToRemoveCumulative)
 			keysToRemoveCumulative = make(map[string][]string)
 		} else {
-			updated, err = provideSecrets()
+			updated, err = provideSecrets(ctx)
 		}
 		cfg.onSetReady(err)
 

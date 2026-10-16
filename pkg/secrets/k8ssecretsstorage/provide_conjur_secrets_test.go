@@ -91,7 +91,7 @@ func (m testMocks) newProvider(requiredSecrets []string) *K8sProvider {
 			RequiredK8sSecrets: requiredSecrets,
 			PodNamespace:       "someNamespace",
 		},
-		context.Background())
+	)
 }
 
 type assertFunc func(*testing.T, testMocks, bool, error, string)
@@ -1375,7 +1375,7 @@ func TestProvide(t *testing.T) {
 			provider := mocks.newProvider(tc.requiredSecrets)
 
 			// Run test case
-			updated, err := provider.Provide()
+			updated, err := provider.Provide(t.Context())
 
 			// Confirm results
 			for _, assert := range tc.asserts {
@@ -1408,7 +1408,7 @@ func TestSecretsContentChanges(t *testing.T) {
 		mocks.kubeClient.AddSecret(secretName, map[string]string{}, secretData)
 	}
 	provider := mocks.newProvider(requiredSecrets)
-	update, err := provider.Provide()
+	update, err := provider.Provide(t.Context())
 	assert.False(t, mocks.logger.DebugWasLogged("CSPFK016D"))
 	assertSecretsUpdated(
 		expectedK8sSecrets{
@@ -1421,7 +1421,7 @@ func TestSecretsContentChanges(t *testing.T) {
 	desc = "Verify secrets are not updated when there are no changes"
 	denyK8sUpdate = true
 	mocks.setPermissions(denyConjurRetrieve, denyK8sRetrieve, denyK8sUpdate)
-	update, err = provider.Provide()
+	update, err = provider.Provide(t.Context())
 	assert.NoError(t, err)
 	assert.True(t, mocks.logger.DebugWasLogged("CSPFK016D"))
 	// verify the same secret still exists
@@ -1435,15 +1435,15 @@ func TestSecretsContentChanges(t *testing.T) {
 	desc = "Verify new secrets are written when there are changes to the Conjur secret"
 	mocks.logger.ClearInfo()
 	mocks.logger.ClearDebug()
-	secrets, _ := mocks.kubeClient.RetrieveSecret("", "k8s-secret1")
+	secrets, _ := mocks.kubeClient.RetrieveSecret(t.Context(), "", "k8s-secret1")
 	var newMap = map[string][]byte{
 		"conjur-map": []byte("secret2: conjur/var/path2"),
 	}
 	denyK8sUpdate = false
 	mocks.setPermissions(denyConjurRetrieve, denyK8sRetrieve, denyK8sUpdate)
-	err = mocks.kubeClient.UpdateSecret("mock namespace", "k8s-secret1", secrets, newMap)
+	err = mocks.kubeClient.UpdateSecret(t.Context(), "mock namespace", "k8s-secret1", secrets, newMap)
 	require.NoError(t, err)
-	update, err = provider.Provide()
+	update, err = provider.Provide(t.Context())
 	assert.NoError(t, err)
 	assertSecretsUpdated(
 		expectedK8sSecrets{
@@ -1454,7 +1454,7 @@ func TestSecretsContentChanges(t *testing.T) {
 
 	// call again with no changes
 	desc = "Verify again secrets are not updated when there are no changes"
-	update, err = provider.Provide()
+	update, err = provider.Provide(t.Context())
 	assert.NoError(t, err, desc)
 	assert.False(t, update, desc)
 	assert.True(t, mocks.logger.DebugWasLogged("CSPFK016D"))
@@ -1471,7 +1471,7 @@ func TestSecretsContentChanges(t *testing.T) {
 		"conjur/var/empty-secret": "",
 	}
 	mocks.conjurClient.AddSecrets(updateConjurSecrets)
-	update, err = provider.Provide()
+	update, err = provider.Provide(t.Context())
 	assert.False(t, mocks.logger.DebugWasLogged("CSPFK016D"))
 	assertSecretsUpdated(
 		expectedK8sSecrets{
@@ -1499,7 +1499,7 @@ func TestNoWriteOnColdStartWhenLiveSecretAlreadyMatches(t *testing.T) {
 
 	// First provider populates the K8s Secret with the correct Conjur value.
 	firstProvider := mocks.newProvider(requiredSecrets)
-	updated, err := firstProvider.Provide()
+	updated, err := firstProvider.Provide(t.Context())
 	assert.NoError(t, err)
 	assert.True(t, updated, "expected initial write to populate the Secret")
 
@@ -1507,7 +1507,7 @@ func TestNoWriteOnColdStartWhenLiveSecretAlreadyMatches(t *testing.T) {
 	// against the same, already-correct live Secret should not write again.
 	mocks.logger.ClearDebug()
 	secondProvider := mocks.newProvider(requiredSecrets)
-	updated, err = secondProvider.Provide()
+	updated, err = secondProvider.Provide(t.Context())
 	assert.NoError(t, err)
 	assert.False(t, updated, "cold-started provider should not rewrite an already-correct Secret")
 	assert.True(t, mocks.logger.DebugWasLogged("CSPFK016D"))
@@ -1725,7 +1725,7 @@ func TestProvideSanitization(t *testing.T) {
 		for secretName, secretData := range tc.k8sSecrets {
 			mocks.kubeClient.AddSecret(secretName, map[string]string{}, secretData)
 		}
-		updated, err := provider.Provide()
+		updated, err := provider.Provide(t.Context())
 		assert.NoError(t, err, tc.desc)
 		assert.True(t, updated)
 
@@ -1739,7 +1739,7 @@ func TestProvideSanitization(t *testing.T) {
 				delete(mocks.conjurClient.Database, secretName)
 			}
 		}
-		updated, err = provider.Provide()
+		updated, err = provider.Provide(t.Context())
 
 		// Confirm results
 		for _, assert := range tc.asserts {
@@ -1921,7 +1921,7 @@ func TestProvideWithCleanup(t *testing.T) {
 			provider := mocks.newProvider([]string{})
 
 			// Run test case with cleanup (simulating informer trigger)
-			updated, err := provider.ProvideWithCleanup(tc.keysToRemove)
+			updated, err := provider.ProvideWithCleanup(t.Context(), tc.keysToRemove)
 
 			// Confirm results
 			for _, assert := range tc.asserts {
@@ -1972,7 +1972,7 @@ func TestUpdateRequiredK8sSecretsWithCleanupRemovesKeys(t *testing.T) {
 	}["k8s-secret1"])
 
 	// Retrieve the full Secret object from mock client
-	originalSecret, err := mocks.kubeClient.RetrieveSecret("", "k8s-secret1")
+	originalSecret, err := mocks.kubeClient.RetrieveSecret(t.Context(), "", "k8s-secret1")
 	assert.NoError(t, err, "should retrieve secret from mock client")
 
 	// Directly construct provider with pre-populated state (simulating informer behavior)
@@ -2007,7 +2007,6 @@ func TestUpdateRequiredK8sSecretsWithCleanupRemovesKeys(t *testing.T) {
 				},
 			},
 		},
-		traceContext: context.Background(),
 	}
 
 	tracer := trace.NewOtelTracer(otel.Tracer("test"))
@@ -2019,7 +2018,7 @@ func TestUpdateRequiredK8sSecretsWithCleanupRemovesKeys(t *testing.T) {
 		"k8s-secret1": {"secret2"},
 	}
 
-	updated, err := provider.updateRequiredK8sSecretsWithCleanup(conjurSecrets, tracer, keysToRemove)
+	updated, err := provider.updateRequiredK8sSecretsWithCleanup(t.Context(), conjurSecrets, tracer, keysToRemove)
 	assert.NoError(t, err, "updateRequiredK8sSecretsWithCleanup should succeed")
 	assert.True(t, updated, "updateRequiredK8sSecretsWithCleanup should report updates")
 
@@ -2720,4 +2719,58 @@ func TestMergeReAddedKeys(t *testing.T) {
 		assert.ElementsMatch(t, []string{"key1"}, result["secret-a"], "secret-a should be unchanged")
 		assert.ElementsMatch(t, []string{"key2"}, result["secret-b"], "secret-b has no re-adds")
 	})
+}
+
+func TestProvidePassesContextToDependencies(t *testing.T) {
+	type ctxKey struct{}
+	ctx := context.WithValue(t.Context(), ctxKey{}, "provide")
+	var seen []string
+	record := func(name string, c context.Context) {
+		if c.Value(ctxKey{}) == "provide" {
+			seen = append(seen, name)
+		}
+	}
+
+	mocks := newTestMocks()
+	k8sSecrets := k8sStorageMocks.K8sSecrets{
+		"k8s-secret1": {"conjur-map": {"secret1": "conjur/var/path1"}},
+	}
+	for secretName, secretData := range k8sSecrets {
+		mocks.kubeClient.AddSecret(secretName, map[string]string{}, secretData)
+	}
+	provider := newProvider(
+		k8sProviderDeps{
+			k8s: k8sAccessDeps{
+				retrieveSecret: func(c context.Context, namespace, name string) (*v1.Secret, error) {
+					record("retrieveSecret", c)
+					return mocks.kubeClient.RetrieveSecret(c, namespace, name)
+				},
+				updateSecret: func(c context.Context, namespace, name string, original *v1.Secret, data map[string][]byte) error {
+					record("updateSecret", c)
+					return mocks.kubeClient.UpdateSecret(c, namespace, name, original, data)
+				},
+				listLabeledSecrets: mocks.kubeClient.ListSecrets,
+			},
+			conjur: conjurAccessDeps{
+				retrieveSecrets: func(c context.Context, variableIDs []string) (map[string][]byte, error) {
+					record("retrieveConjurSecrets", c)
+					return mocks.conjurClient.RetrieveSecrets(c, variableIDs)
+				},
+			},
+			log: logDeps{
+				mocks.logger.RecordedError,
+				mocks.logger.Error,
+				mocks.logger.Warn,
+				mocks.logger.Info,
+				mocks.logger.Debug,
+			},
+		},
+		true,
+		K8sProviderConfig{RequiredK8sSecrets: []string{"k8s-secret1"}, PodNamespace: "someNamespace"},
+	)
+
+	updated, err := provider.Provide(ctx)
+	require.NoError(t, err)
+	assert.True(t, updated)
+	assert.Equal(t, []string{"retrieveSecret", "retrieveConjurSecrets", "updateSecret"}, seen)
 }

@@ -15,15 +15,15 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
 )
 
-type RetrieveK8sSecretFunc func(namespace string, secretName string) (*v1.Secret, error)
-type UpdateK8sSecretFunc func(namespace string, secretName string, originalK8sSecret *v1.Secret, stringDataEntriesMap map[string][]byte) error
-type ListLabeledK8sSecretsFunc func(namespace string) (*v1.SecretList, error)
+type RetrieveK8sSecretFunc func(ctx context.Context, namespace string, secretName string) (*v1.Secret, error)
+type UpdateK8sSecretFunc func(ctx context.Context, namespace string, secretName string, originalK8sSecret *v1.Secret, stringDataEntriesMap map[string][]byte) error
+type ListLabeledK8sSecretsFunc func(ctx context.Context, namespace string) (*v1.SecretList, error)
 
-func RetrieveK8sSecret(namespace string, secretName string) (*v1.Secret, error) {
+func RetrieveK8sSecret(ctx context.Context, namespace string, secretName string) (*v1.Secret, error) {
 	// get K8s client object
 	kubeClient, _ := configK8sClient()
 	log.Info(messages.CSPFK005I, secretName, namespace)
-	k8sSecret, err := kubeClient.CoreV1().Secrets(namespace).Get(context.Background(), secretName, metav1.GetOptions{})
+	k8sSecret, err := kubeClient.CoreV1().Secrets(namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		// Error messages returned from K8s should be printed only in debug mode
 		log.Debug(messages.CSPFK004D, err.Error())
@@ -33,7 +33,7 @@ func RetrieveK8sSecret(namespace string, secretName string) (*v1.Secret, error) 
 	return k8sSecret, nil
 }
 
-func UpdateK8sSecret(namespace string, secretName string, originalK8sSecret *v1.Secret, stringDataEntriesMap map[string][]byte) error {
+func UpdateK8sSecret(ctx context.Context, namespace string, secretName string, originalK8sSecret *v1.Secret, stringDataEntriesMap map[string][]byte) error {
 	// get K8s client object
 	kubeClient, _ := configK8sClient()
 
@@ -46,7 +46,7 @@ func UpdateK8sSecret(namespace string, secretName string, originalK8sSecret *v1.
 	}
 
 	log.Info(messages.CSPFK006I, secretName, namespace)
-	_, err := kubeClient.CoreV1().Secrets(namespace).Update(context.Background(), originalK8sSecret, metav1.UpdateOptions{})
+	_, err := kubeClient.CoreV1().Secrets(namespace).Update(ctx, originalK8sSecret, metav1.UpdateOptions{})
 	if err != nil {
 		// Error messages returned from K8s should be printed only in debug mode
 		log.Debug(messages.CSPFK005D, err.Error())
@@ -56,13 +56,13 @@ func UpdateK8sSecret(namespace string, secretName string, originalK8sSecret *v1.
 	return nil
 }
 
-func ListLabeledK8sSecrets(namespace string) (*v1.SecretList, error) {
+func ListLabeledK8sSecrets(ctx context.Context, namespace string) (*v1.SecretList, error) {
 	kubeClient, _ := configK8sClient()
 	if namespace == "*" {
 		namespace = v1.NamespaceAll
 	}
 	log.Info(messages.CSPFK025I, namespace)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	secretList, err := kubeClient.CoreV1().Secrets(namespace).List(ctx, metav1.ListOptions{LabelSelector: config.ManagedByProviderKey + "=true"})
 	if err != nil {

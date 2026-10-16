@@ -23,7 +23,7 @@ func (tc retrieveSecretsTestCase) Run(
 ) {
 	t.Run(tc.description, func(t *testing.T) {
 		s := createSecretGroups(tc.secretSpecs)
-		ret, err := FetchSecretsForGroups(depFetchSecrets, s, context.Background())
+		ret, err := FetchSecretsForGroups(context.Background(), depFetchSecrets, s)
 
 		tc.assert(t, ret, err)
 	})
@@ -246,8 +246,8 @@ type mockSecretFetcher struct {
 	conjurMockClient *conjurMocks.ConjurMockClient
 }
 
-func (s mockSecretFetcher) Fetch(secretPaths []string, ctx context.Context) (map[string][]byte, error) {
-	return s.conjurMockClient.RetrieveSecrets(secretPaths, context.Background())
+func (s mockSecretFetcher) Fetch(ctx context.Context, secretPaths []string) (map[string][]byte, error) {
+	return s.conjurMockClient.RetrieveSecrets(ctx, secretPaths)
 }
 
 func newMockSecretFetcher() mockSecretFetcher {
@@ -302,7 +302,7 @@ func TestFetchSecretsForGroupsTrimPathSegments(t *testing.T) {
 		},
 	})
 
-	ret, err := FetchSecretsForGroups(mock.Fetch, secretGroups, context.Background())
+	ret, err := FetchSecretsForGroups(context.Background(), mock.Fetch, secretGroups)
 	if !assert.NoError(t, err) {
 		return
 	}
@@ -331,7 +331,7 @@ func TestFetchSecretsForGroupsTrimPathSegmentsCollision(t *testing.T) {
 		},
 	})
 
-	_, err := FetchSecretsForGroups(mock.Fetch, secretGroups, context.Background())
+	_, err := FetchSecretsForGroups(context.Background(), mock.Fetch, secretGroups)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "CSPFK098E")
 	assert.Contains(t, err.Error(), "my_account/my_user")

@@ -21,8 +21,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - V2 batch secret retrieval is now enabled based on conjur-api-go's capability
   registry instead of a local SaaS check, so support for Self-Hosted is decided
   in the SDK. (CNJR-13122)
-- On shutdown, sidecar and standalone modes wait up to 5 seconds for an in-progress
-  secret refresh to finish before exiting.
+- On shutdown, sidecar and standalone modes cancel in-progress Kubernetes API requests
+  and wait up to 5 seconds for a secret refresh in progress to stop before exiting.
 
 ### Fixed
 - Standalone mode no longer exits after a secret refresh failure. It keeps running

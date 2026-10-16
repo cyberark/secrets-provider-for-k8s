@@ -23,7 +23,7 @@ type secretRetriever struct {
 }
 
 // RetrieveSecretsFunc defines a function type for retrieving secrets.
-type RetrieveSecretsFunc func(variableIDs []string, traceContext context.Context) (map[string][]byte, error)
+type RetrieveSecretsFunc func(ctx context.Context, variableIDs []string) (map[string][]byte, error)
 
 // RetrieverFactory defines a function type for creating a RetrieveSecretsFunc
 // given a ConjurAuthenticator
@@ -40,9 +40,9 @@ func NewSecretRetriever(authenticator ConjurAuthenticator) (RetrieveSecretsFunc,
 
 // Retrieve implements a RetrieveSecretsFunc for a given SecretRetriever.
 // Authenticates the client, and retrieves a given batch of variables from Conjur.
-func (retriever secretRetriever) Retrieve(variableIDs []string, traceContext context.Context) (map[string][]byte, error) {
+func (retriever secretRetriever) Retrieve(ctx context.Context, variableIDs []string) (map[string][]byte, error) {
 	// Authenticate and get access token
-	accessTokenData, err := retriever.authenticator.GetAccessToken(traceContext)
+	accessTokenData, err := retriever.authenticator.GetAccessToken(ctx)
 	if err != nil {
 		log.Debug(err.Error())
 		return nil, log.RecordedError(messages.CSPFK010E)
@@ -58,7 +58,7 @@ func (retriever secretRetriever) Retrieve(variableIDs []string, traceContext con
 	fetchAll := len(variableIDs) == 1 && variableIDs[0] == "*"
 
 	tr := trace.NewOtelTracer(otel.Tracer("secrets-provider"))
-	_, span := tr.Start(traceContext, "Retrieve secrets")
+	_, span := tr.Start(ctx, "Retrieve secrets")
 	span.SetAttributes(attribute.Bool("fetch_all", fetchAll))
 	if !fetchAll {
 		span.SetAttributes(attribute.Int("variable_count", len(variableIDs)))

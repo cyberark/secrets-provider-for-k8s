@@ -42,7 +42,7 @@ type mockProvider struct {
 	targetsUpdated       bool
 }
 
-func (m *mockProvider) provide() (bool, error) {
+func (m *mockProvider) provide(_ context.Context) (bool, error) {
 	m.calledCount++
 	switch {
 	case m.injectFailure && (m.calledCount >= m.failOnCountN):
@@ -143,11 +143,11 @@ func TestRetryableSecretProvider(t *testing.T) {
 			logger.InfoLogger = log.New(&logBuffer, "", 0)
 
 			retryableProvider := RetryableSecretProvider(
-				t.Context(), tc.interval, tc.limit, tc.provider.provide, nil,
+				tc.interval, tc.limit, tc.provider.provide, nil,
 			)
 
 			start := time.Now()
-			updated, err := retryableProvider()
+			updated, err := retryableProvider(t.Context())
 			duration := time.Since(start)
 
 			logMessages := logBuffer.String()
@@ -184,10 +184,10 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 		}
 
 		retryableProvider := RetryableSecretProvider(
-			t.Context(), 10*time.Millisecond, 5, provider.provide, onRetry,
+			10*time.Millisecond, 5, provider.provide, onRetry,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.NoError(t, err)
 		assert.Equal(t, 2, onRetryCalls, "onRetry should be called twice (before 2nd and 3rd attempt)")
 		assert.Error(t, lastOnRetryErr)
@@ -205,10 +205,10 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 		}
 
 		retryableProvider := RetryableSecretProvider(
-			t.Context(), 10*time.Millisecond, 3, provider.provide, onRetry,
+			10*time.Millisecond, 3, provider.provide, onRetry,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.Error(t, err)
 		assert.Equal(t, 3, onRetryCalls, "onRetry should be called 3 times (before each retry)")
 	})
@@ -221,10 +221,10 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 		}
 
 		retryableProvider := RetryableSecretProvider(
-			t.Context(), 10*time.Millisecond, 3, provider.provide, onRetry,
+			10*time.Millisecond, 3, provider.provide, onRetry,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.NoError(t, err)
 		assert.Equal(t, 0, onRetryCalls, "onRetry should not be called when provider succeeds immediately")
 	})
@@ -232,10 +232,10 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 	t.Run("nil onRetry does not panic", func(t *testing.T) {
 		provider := eventualProvider(2)
 		retryableProvider := RetryableSecretProvider(
-			t.Context(), 10*time.Millisecond, 5, provider.provide, nil,
+			10*time.Millisecond, 5, provider.provide, nil,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.NoError(t, err)
 	})
 }
@@ -599,7 +599,7 @@ func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
 
 func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *testing.T) {
 	providerCallCount := 0
-	provider := func() (bool, error) {
+	provider := func(context.Context) (bool, error) {
 		providerCallCount++
 		if providerCallCount == 1 {
 			return false, errors.New("Failed to Provide")
@@ -672,7 +672,7 @@ func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *tes
 
 func TestNewProviderForType(t *testing.T) {
 	t.Run("Returns error for unknown provider type", func(t *testing.T) {
-		_, err := NewProviderForType(t.Context(), nil, ProviderConfig{
+		_, err := NewProviderForType(nil, ProviderConfig{
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "unknown_type",
 			},
@@ -682,7 +682,7 @@ func TestNewProviderForType(t *testing.T) {
 	})
 
 	t.Run("Returns file provider for 'file' type", func(t *testing.T) {
-		provider, err := NewProviderForType(t.Context(), nil, ProviderConfig{
+		provider, err := NewProviderForType(nil, ProviderConfig{
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "file",
 			},
@@ -694,7 +694,7 @@ func TestNewProviderForType(t *testing.T) {
 	})
 
 	t.Run("Returns k8s provider for 'k8s_secrets' type", func(t *testing.T) {
-		provider, err := NewProviderForType(t.Context(), nil, ProviderConfig{
+		provider, err := NewProviderForType(nil, ProviderConfig{
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "k8s_secrets",
 			},
@@ -856,7 +856,7 @@ type mockK8sSecretsCleaner struct {
 	cleanupCalls chan map[string][]string
 }
 
-func (m *mockK8sSecretsCleaner) ProvideWithCleanup(keysToRemove map[string][]string) (bool, error) {
+func (m *mockK8sSecretsCleaner) ProvideWithCleanup(_ context.Context, keysToRemove map[string][]string) (bool, error) {
 	m.cleanupCalls <- keysToRemove
 	return false, nil
 }
@@ -921,7 +921,7 @@ func TestRunSecretsProviderWaitsForRefreshToFinish(t *testing.T) {
 	// that's still running when the context is cancelled.
 	refreshStarted := make(chan struct{})
 	var calls, finished atomic.Int32
-	provider := func() (bool, error) {
+	provider := func(context.Context) (bool, error) {
 		if calls.Add(1) == 2 {
 			close(refreshStarted)
 			time.Sleep(200 * time.Millisecond)
@@ -955,13 +955,13 @@ func TestRetryableSecretProviderStopsOnCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	retryableProvider := RetryableSecretProvider(
-		ctx, 10*time.Millisecond, -1, badProvider().provide, nil,
+		10*time.Millisecond, -1, badProvider().provide, nil,
 	)
 
 	time.AfterFunc(50*time.Millisecond, cancel)
 	done := make(chan error, 1)
 	go func() {
-		_, err := retryableProvider()
+		_, err := retryableProvider(ctx)
 		done <- err
 	}()
 
@@ -977,18 +977,18 @@ func TestRetryableSecretProviderStopsOnCancel(t *testing.T) {
 func TestRetryableSecretProviderConcurrentCalls(t *testing.T) {
 	// Each call should get its own retry budget: 1 attempt + 2 retries
 	var attempts atomic.Int32
-	alwaysFails := func() (bool, error) {
+	alwaysFails := func(context.Context) (bool, error) {
 		attempts.Add(1)
 		return false, errors.New("Failed to Provide")
 	}
 	retryableProvider := RetryableSecretProvider(
-		t.Context(), 10*time.Millisecond, 2, alwaysFails, nil,
+		10*time.Millisecond, 2, alwaysFails, nil,
 	)
 
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			_, err := retryableProvider()
+			_, err := retryableProvider(t.Context())
 			assert.Error(t, err)
 		})
 	}

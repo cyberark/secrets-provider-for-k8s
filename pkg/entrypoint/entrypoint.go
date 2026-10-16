@@ -333,8 +333,7 @@ func secretsProvider(
 	span.SetAttributes(attribute.String("store_type", secretsConfig.StoreType))
 
 	// Create a secrets provider
-	provider, errs := providerFactory(ctx,
-		secretRetriever, *providerConfig)
+	provider, errs := providerFactory(secretRetriever, *providerConfig)
 	if err := logErrorsAndInfos(errs, nil); err != nil {
 		log.Error(messages.CSPFK053E)
 		span.RecordErrorAndSetStatus(errors.New(messages.CSPFK053E))

@@ -97,7 +97,6 @@ type K8sProvider struct {
 	requiredK8sSecrets []string
 	namespaceAllowlist config.NamespaceAllowlistSet // When non-empty (standalone), use multi-namespace logic
 	secretsState       k8sSecretsState
-	traceContext       context.Context
 	sanitizeEnabled    bool
 	// mu protects concurrent access to Provide/ProvideWithCleanup.
 	// When both periodic refresh and informer events trigger simultaneously,
@@ -116,7 +115,6 @@ type K8sProviderConfig struct {
 
 // NewProvider creates a new secret provider for K8s Secrets mode.
 func NewProvider(
-	traceContext context.Context,
 	retrieveConjurSecrets conjur.RetrieveSecretsFunc,
 	sanitizeEnabled bool,
 	config K8sProviderConfig,
@@ -140,8 +138,7 @@ func NewProvider(
 			},
 		},
 		sanitizeEnabled,
-		config,
-		traceContext)
+		config)
 }
 
 // newProvider creates a new secret provider for K8s Secrets mode
@@ -151,7 +148,6 @@ func newProvider(
 	providerDeps k8sProviderDeps,
 	sanitizeEnabled bool,
 	config K8sProviderConfig,
-	traceContext context.Context,
 ) *K8sProvider {
 	return &K8sProvider{
 		k8s:                providerDeps.k8s,
@@ -166,7 +162,6 @@ func newProvider(
 			updateDestinations:      map[string][]updateDestination{},
 			updateDestinationLookup: map[string]map[destinationKey]struct{}{},
 		},
-		traceContext:  traceContext,
 		secretsGroups: map[string][]*filetemplates.SecretGroup{},
 	}
 }
@@ -180,13 +175,13 @@ func (p *K8sProvider) secretKey(namespace, name string) string {
 }
 
 // Provide implements a ProviderFunc to retrieve and push secrets to K8s secrets.
-func (p *K8sProvider) Provide() (bool, error) {
-	return p.ProvideWithCleanup(map[string][]string{})
+func (p *K8sProvider) Provide(ctx context.Context) (bool, error) {
+	return p.ProvideWithCleanup(ctx, map[string][]string{})
 }
 
 // ProvideWithCleanup removes specified keys from K8s secrets before updating them with Conjur values.
 // keysToRemove maps a K8s Secret name to specific keys that should be removed from a secret.
-func (p *K8sProvider) ProvideWithCleanup(keysToRemove map[string][]string) (bool, error) {
+func (p *K8sProvider) ProvideWithCleanup(ctx context.Context, keysToRemove map[string][]string) (bool, error) {
 	// Acquire lock to prevent concurrent execution.
 	// If another goroutine is executing, this will block until it completes.
 	p.mu.Lock()
@@ -208,7 +203,7 @@ func (p *K8sProvider) ProvideWithCleanup(keysToRemove map[string][]string) (bool
 	// Use the global TracerProvider
 	tr := trace.NewOtelTracer(otel.Tracer("secrets-provider"))
 	// Retrieve required K8s Secrets and parse their Data fields.
-	if err := p.retrieveRequiredK8sSecrets(tr); err != nil {
+	if err := p.retrieveRequiredK8sSecrets(ctx, tr); err != nil {
 		return false, p.log.recordedError(messages.CSPFK021E)
 	}
 
@@ -220,14 +215,14 @@ func (p *K8sProvider) ProvideWithCleanup(keysToRemove map[string][]string) (bool
 
 	// Retrieve Conjur secrets for all K8s Secrets.
 	var updated bool
-	retrievedConjurSecrets, err := p.retrieveConjurSecrets(tr)
+	retrievedConjurSecrets, err := p.retrieveConjurSecrets(ctx, tr)
 	if err != nil {
 		// Delete K8s secrets for Conjur variables that no longer exist or the user no longer has permissions to.
 		// In the future we'll delete only the secrets that are revoked, but for now we delete all secrets in
 		// the group because we don't have a way to determine which secrets are revoked.
 		if (strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "404")) && p.sanitizeEnabled {
 			updated = true
-			rmErr := p.removeDeletedSecrets(tr)
+			rmErr := p.removeDeletedSecrets(ctx, tr)
 			if rmErr != nil {
 				_ = p.log.recordedError(messages.CSPFK063E)
 				// Don't return here - continue processing
@@ -239,7 +234,7 @@ func (p *K8sProvider) ProvideWithCleanup(keysToRemove map[string][]string) (bool
 	}
 
 	// Update all K8s Secrets with the retrieved Conjur secrets.
-	updated, err = p.updateRequiredK8sSecretsWithCleanup(retrievedConjurSecrets, tr, keysToRemove)
+	updated, err = p.updateRequiredK8sSecretsWithCleanup(ctx, retrievedConjurSecrets, tr, keysToRemove)
 	if err != nil {
 		p.log.logError(messages.CSPFK023E, err.Error())
 		return updated, p.log.recordedError(messages.CSPFK023E)
@@ -251,7 +246,7 @@ func (p *K8sProvider) ProvideWithCleanup(keysToRemove map[string][]string) (bool
 	return updated, nil
 }
 
-func (p *K8sProvider) removeDeletedSecrets(tr trace.Tracer) error {
+func (p *K8sProvider) removeDeletedSecrets(ctx context.Context, tr trace.Tracer) error {
 	log.Info(messages.CSPFK021I)
 	emptySecrets := make(map[string][]byte)
 	variablesToDelete, err := p.listConjurSecretsToFetch()
@@ -261,7 +256,7 @@ func (p *K8sProvider) removeDeletedSecrets(tr trace.Tracer) error {
 	for _, secret := range variablesToDelete {
 		emptySecrets[secret] = []byte("")
 	}
-	_, err = p.updateRequiredK8sSecrets(emptySecrets, tr)
+	_, err = p.updateRequiredK8sSecrets(ctx, emptySecrets, tr)
 	if err != nil {
 		return err
 	}
@@ -270,16 +265,16 @@ func (p *K8sProvider) removeDeletedSecrets(tr trace.Tracer) error {
 
 // retrieveRequiredK8sSecrets retrieves all K8s Secrets that need to be
 // managed/updated by the Secrets Provider.
-func (p *K8sProvider) retrieveRequiredK8sSecrets(tracer trace.Tracer) error {
-	spanCtx, span := tracer.Start(p.traceContext, "Gather required K8s Secrets")
+func (p *K8sProvider) retrieveRequiredK8sSecrets(ctx context.Context, tracer trace.Tracer) error {
+	spanCtx, span := tracer.Start(ctx, "Gather required K8s Secrets")
 	defer span.End()
 
 	// If strict list of secrets is provided from config, process them.
 	// Otherwise, try to retrieve and process all labeled secrets.
 	if len(p.requiredK8sSecrets) > 0 {
 		for _, k8sSecretName := range p.requiredK8sSecrets {
-			_, childSpan := tracer.Start(spanCtx, "Retrieve K8s Secret")
-			k8sSecret, err := p.k8s.retrieveSecret(p.podNamespace, k8sSecretName)
+			childCtx, childSpan := tracer.Start(spanCtx, "Retrieve K8s Secret")
+			k8sSecret, err := p.k8s.retrieveSecret(childCtx, p.podNamespace, k8sSecretName)
 			if err != nil {
 				childSpan.RecordErrorAndSetStatus(err)
 				span.RecordErrorAndSetStatus(err)
@@ -304,8 +299,8 @@ func (p *K8sProvider) retrieveRequiredK8sSecrets(tracer trace.Tracer) error {
 			return err
 		}
 		for ns := range namespaces {
-			_, childSpan := tracer.Start(spanCtx, "List Labeled K8s Secrets")
-			k8sSecrets, err := p.k8s.listLabeledSecrets(ns)
+			childCtx, childSpan := tracer.Start(spanCtx, "List Labeled K8s Secrets")
+			k8sSecrets, err := p.k8s.listLabeledSecrets(childCtx, ns)
 			if err != nil {
 				// In label-based mode, skip namespaces that fail to list and continue
 				// processing others instead of failing the entire operation. This makes
@@ -612,8 +607,8 @@ func (p *K8sProvider) listConjurSecretsToFetch() ([]string, error) {
 	return variableIDs, nil
 }
 
-func (p *K8sProvider) retrieveConjurSecrets(tracer trace.Tracer) (map[string][]byte, error) {
-	spanCtx, span := tracer.Start(p.traceContext, "Fetch Conjur Secrets")
+func (p *K8sProvider) retrieveConjurSecrets(ctx context.Context, tracer trace.Tracer) (map[string][]byte, error) {
+	spanCtx, span := tracer.Start(ctx, "Fetch Conjur Secrets")
 	defer span.End()
 
 	variableIDs, err := p.listConjurSecretsToFetch()
@@ -621,7 +616,7 @@ func (p *K8sProvider) retrieveConjurSecrets(tracer trace.Tracer) (map[string][]b
 		return nil, err
 	}
 
-	retrievedConjurSecrets, err := p.conjur.retrieveSecrets(variableIDs, spanCtx)
+	retrievedConjurSecrets, err := p.conjur.retrieveSecrets(spanCtx, variableIDs)
 	if err != nil {
 		span.RecordErrorAndSetStatus(err)
 		p.log.logError(messages.CSPFK034E, err.Error())
@@ -631,16 +626,16 @@ func (p *K8sProvider) retrieveConjurSecrets(tracer trace.Tracer) (map[string][]b
 }
 
 func (p *K8sProvider) updateRequiredK8sSecrets(
-	conjurSecrets map[string][]byte, tracer trace.Tracer) (bool, error) {
-	return p.updateRequiredK8sSecretsWithCleanup(conjurSecrets, tracer, map[string][]string{})
+	ctx context.Context, conjurSecrets map[string][]byte, tracer trace.Tracer) (bool, error) {
+	return p.updateRequiredK8sSecretsWithCleanup(ctx, conjurSecrets, tracer, map[string][]string{})
 }
 
 func (p *K8sProvider) updateRequiredK8sSecretsWithCleanup(
-	conjurSecrets map[string][]byte, tracer trace.Tracer, keysToRemove map[string][]string) (bool, error) {
+	ctx context.Context, conjurSecrets map[string][]byte, tracer trace.Tracer, keysToRemove map[string][]string) (bool, error) {
 
 	var updated bool
 
-	spanCtx, span := tracer.Start(p.traceContext, "Update K8s Secrets")
+	spanCtx, span := tracer.Start(ctx, "Update K8s Secrets")
 	defer span.End()
 
 	newSecretsDataMap, err := p.createSecretData(conjurSecrets)
@@ -663,7 +658,7 @@ func (p *K8sProvider) updateRequiredK8sSecretsWithCleanup(
 
 	// Update K8s Secrets with the retrieved Conjur secrets
 	for secretKey, secretData := range newSecretsDataMap {
-		_, childSpan := tracer.Start(spanCtx, "Update K8s Secret")
+		childCtx, childSpan := tracer.Start(spanCtx, "Update K8s Secret")
 		originalSecret := p.secretsState.originalK8sSecrets[secretKey]
 		if originalSecret == nil {
 			childSpan.End()
@@ -696,6 +691,7 @@ func (p *K8sProvider) updateRequiredK8sSecretsWithCleanup(
 			}
 
 			err := p.k8s.updateSecret(
+				childCtx,
 				namespace,
 				k8sSecretName,
 				originalSecretCopy,

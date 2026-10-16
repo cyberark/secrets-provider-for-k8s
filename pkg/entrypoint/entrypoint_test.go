@@ -27,7 +27,7 @@ type mockRetriever struct {
 	err  error
 }
 
-func (r mockRetriever) Retrieve(ids []string, c context.Context) (map[string][]byte, error) {
+func (r mockRetriever) Retrieve(c context.Context, ids []string) (map[string][]byte, error) {
 	return r.data, r.err
 }
 
@@ -36,7 +36,7 @@ type mockProviderFactory struct {
 	errs         []error
 }
 
-func (p mockProviderFactory) GetProvider(traceContext context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig secrets.ProviderConfig) (secrets.Provider, []error) {
+func (p mockProviderFactory) GetProvider(secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig secrets.ProviderConfig) (secrets.Provider, []error) {
 	return secrets.Provider{Provide: p.providerFunc}, p.errs
 }
 
@@ -130,7 +130,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				}.Retrieve,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -152,7 +152,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				}.Retrieve,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{errors.New("provider factory failure")},
@@ -175,7 +175,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: errors.New("retriever factory failure"),
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -197,7 +197,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: nil,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -219,7 +219,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: nil,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -242,7 +242,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: nil,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -264,7 +264,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				retriever: mockRetriever{}.Retrieve,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 			},

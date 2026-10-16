@@ -17,7 +17,7 @@ type ConjurMockClient struct {
 	AutoGenerateResults bool
 }
 
-func (mc *ConjurMockClient) RetrieveSecrets(variableIDs []string, _ context.Context) (map[string][]byte, error) {
+func (mc *ConjurMockClient) RetrieveSecrets(_ context.Context, variableIDs []string) (map[string][]byte, error) {
 	return mc.RetrieveBatchSecretsSafe(variableIDs)
 }
 
