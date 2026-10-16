@@ -6,16 +6,15 @@ import (
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/conjur-opentelemetry-tracer/pkg/trace"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/annotations"
 )
 
-func getTracerConfig(annotationsFilePath string) (trace.TracerProviderType, string) {
+func getTracerConfig(podAnnotations map[string]string) (trace.TracerProviderType, string) {
 	// First try to get the tracer config from annotations
 	log.Debug("Getting tracer config from annotations")
-	traceType, jaegerUrl, err := getTracerConfigFromAnnotations(annotationsFilePath)
+	traceType, jaegerUrl := getTracerConfigFromAnnotations(podAnnotations)
 
 	// If no tracer is specified in annotations, get it from environment variables
-	if err != nil || traceType == trace.NoopProviderType {
+	if traceType == trace.NoopProviderType {
 		log.Debug("Getting tracer config from environment variables")
 		traceType, jaegerUrl = getTracerConfigFromEnv()
 	}
@@ -35,20 +34,16 @@ func getTracerConfigFromEnv() (trace.TracerProviderType, string) {
 	return trace.NoopProviderType, ""
 }
 
-func getTracerConfigFromAnnotations(annotationsFilePath string) (trace.TracerProviderType, string, error) {
-	annotationsMap, err := annotations.NewAnnotationsFromFile(annotationsFilePath)
-	if err != nil {
-		return trace.NoopProviderType, "", err
-	}
-	jaegerURL := annotationsMap[envAnnotationsConversion["JAEGER_COLLECTOR_URL"]]
+func getTracerConfigFromAnnotations(podAnnotations map[string]string) (trace.TracerProviderType, string) {
+	jaegerURL := podAnnotations[envAnnotationsConversion["JAEGER_COLLECTOR_URL"]]
 	if jaegerURL != "" {
-		return trace.JaegerProviderType, jaegerURL, nil
+		return trace.JaegerProviderType, jaegerURL
 	}
 
-	if annotationsMap[envAnnotationsConversion["LOG_TRACES"]] == "true" {
-		return trace.ConsoleProviderType, "", nil
+	if podAnnotations[envAnnotationsConversion["LOG_TRACES"]] == "true" {
+		return trace.ConsoleProviderType, ""
 	}
-	return trace.NoopProviderType, "", nil
+	return trace.NoopProviderType, ""
 }
 
 // Create a TracerProvider, Tracer, and top-level (parent) Span

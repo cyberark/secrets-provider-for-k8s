@@ -36,8 +36,6 @@ const (
 	tracerID                   = 1
 )
 
-var annotationsMap map[string]string
-
 var envAnnotationsConversion = map[string]string{
 	"CONJUR_AUTHN_LOGIN":     "conjur.org/authn-identity",
 	"CONTAINER_MODE":         "conjur.org/container-mode",
@@ -78,6 +76,11 @@ func startSecretsProviderWithDeps(
 	statusUpdaterFactory secrets.StatusUpdaterFactory,
 ) (exitCode int) {
 	exitCode = 0
+
+	// Pod annotations take precedence over environment variables. Reading errors
+	// are reported once the tracer exists, so they're recorded on a span.
+	podAnnotations, annotationsErr := readAnnotations(annotationsFilePath)
+	customEnv := newCustomEnv(podAnnotations)
 	authnConfig.SetLogLevel(customEnv)
 
 	logError := func(errStr string) {
@@ -88,7 +91,7 @@ func startSecretsProviderWithDeps(
 	log.Info(messages.CSPFK008I, secrets.FullVersionName)
 
 	// Create a TracerProvider, Tracer, and top-level (parent) Span
-	tracerType, tracerURL := getTracerConfig(annotationsFilePath)
+	tracerType, tracerURL := getTracerConfig(podAnnotations)
 	ctx, tracer, deferFunc, err := createTracer(tracerType, tracerURL)
 	defer deferFunc(ctx)
 	if err != nil {
@@ -97,13 +100,13 @@ func startSecretsProviderWithDeps(
 	}
 
 	// Process Pod Annotations
-	if err := processAnnotations(ctx, tracer, annotationsFilePath); err != nil {
+	if err := processAnnotations(ctx, tracer, podAnnotations, annotationsErr); err != nil {
 		logError(err.Error())
 		return
 	}
 
 	// Retrieves secrets using provided access token (after auth)
-	secretRetriever, err := secretRetriever(ctx, tracer, retrieverFactory, authenticatorFactory)
+	secretRetriever, err := secretRetriever(ctx, tracer, customEnv, retrieverFactory, authenticatorFactory)
 	if err != nil {
 		logError(err.Error())
 		return
@@ -112,6 +115,7 @@ func startSecretsProviderWithDeps(
 	provider, secretsConfig, resolvedNamespaceAllowlist, err := secretsProvider(
 		ctx,
 		tracer,
+		podAnnotations,
 		secretsBasePath,
 		templatesBasePath,
 		secretRetriever,
@@ -207,26 +211,39 @@ func startSecretsProviderWithDeps(
 	return
 }
 
-func processAnnotations(ctx context.Context, tracer trace.Tracer, annotationsFilePath string) error {
+// readAnnotations reads the Pod annotations file. It returns nil annotations
+// and no error if the file doesn't exist.
+func readAnnotations(annotationsFilePath string) (map[string]string, error) {
 	// Only attempt to populate from annotations if the annotations file exists
 	// TODO: Figure out strategy for dealing with explicit annotation file path
 	// set by user. In that case we can't just ignore that the file is missing.
-	if _, err := os.Stat(annotationsFilePath); err == nil {
-		_, span := tracer.Start(ctx, "Process Annotations")
-		defer span.End()
-		annotationsMap, err = annotations.NewAnnotationsFromFile(annotationsFilePath)
-		if err != nil {
-			log.Error(err.Error())
-			span.RecordErrorAndSetStatus(err)
-			return err
-		}
+	if _, err := os.Stat(annotationsFilePath); err != nil {
+		return nil, nil
+	}
+	return annotations.NewAnnotationsFromFile(annotationsFilePath)
+}
 
-		errLogs, infoLogs := config.ValidateAnnotations(annotationsMap)
-		if err := logErrorsAndInfos(errLogs, infoLogs); err != nil {
-			log.Error(messages.CSPFK049E)
-			span.RecordErrorAndSetStatus(errors.New(messages.CSPFK049E))
-			return err
-		}
+// processAnnotations reports readErr from reading the Pod annotations, or
+// validates the annotations that were read.
+func processAnnotations(ctx context.Context, tracer trace.Tracer, podAnnotations map[string]string, readErr error) error {
+	if podAnnotations == nil && readErr == nil {
+		// No annotations file
+		return nil
+	}
+
+	_, span := tracer.Start(ctx, "Process Annotations")
+	defer span.End()
+	if readErr != nil {
+		log.Error(readErr.Error())
+		span.RecordErrorAndSetStatus(readErr)
+		return readErr
+	}
+
+	errLogs, infoLogs := config.ValidateAnnotations(podAnnotations)
+	if err := logErrorsAndInfos(errLogs, infoLogs); err != nil {
+		log.Error(messages.CSPFK049E)
+		span.RecordErrorAndSetStatus(errors.New(messages.CSPFK049E))
+		return err
 	}
 	return nil
 }
@@ -236,6 +253,7 @@ func processAnnotations(ctx context.Context, tracer trace.Tracer, annotationsFil
 func secretRetriever(
 	ctx context.Context,
 	tracer trace.Tracer,
+	customEnv conjur.EnvFunc,
 	retrieverFactory conjur.RetrieverFactory,
 	authenticatorFactory conjur.AuthenticatorFactory,
 ) (conjur.RetrieveSecretsFunc, error) {
@@ -258,6 +276,7 @@ func secretRetriever(
 func secretsProvider(
 	ctx context.Context,
 	tracer trace.Tracer,
+	podAnnotations map[string]string,
 	secretsBasePath string,
 	templatesBasePath string,
 	secretRetriever conjur.RetrieveSecretsFunc,
@@ -267,7 +286,7 @@ func secretsProvider(
 	defer span.End()
 
 	// Initialize Secrets Provider configuration
-	secretsConfig, err := setupSecretsConfig()
+	secretsConfig, err := setupSecretsConfig(podAnnotations)
 	if err != nil {
 		log.Error(err.Error())
 		span.RecordErrorAndSetStatus(err)
@@ -306,7 +325,7 @@ func secretsProvider(
 		P2FProviderConfig: pushtofile.P2FProviderConfig{
 			SecretFileBasePath:   secretsBasePath,
 			TemplateFileBasePath: templatesBasePath,
-			AnnotationsMap:       annotationsMap,
+			AnnotationsMap:       podAnnotations,
 		},
 	}
 
@@ -343,26 +362,30 @@ func cancelOnSignal(ctx context.Context) (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-func customEnv(key string) string {
-	if annotation, ok := envAnnotationsConversion[key]; ok {
-		if value := annotationsMap[annotation]; value != "" {
-			log.Info(messages.CSPFK014I, key, fmt.Sprintf("annotation %s", annotation))
-			return value
+// newCustomEnv returns an EnvFunc that looks up a setting in the Pod annotations
+// first, then in the environment.
+func newCustomEnv(podAnnotations map[string]string) conjur.EnvFunc {
+	return func(key string) string {
+		if annotation, ok := envAnnotationsConversion[key]; ok {
+			if value := podAnnotations[annotation]; value != "" {
+				log.Info(messages.CSPFK014I, key, fmt.Sprintf("annotation %s", annotation))
+				return value
+			}
+
+			if value := os.Getenv(key); value == "" && key == "CONTAINER_MODE" {
+				log.Info(messages.CSPFK014I, key, "default")
+				return defaultContainerMode
+			}
+
+			log.Info(messages.CSPFK014I, key, "environment")
 		}
 
-		if value := os.Getenv(key); value == "" && key == "CONTAINER_MODE" {
-			log.Info(messages.CSPFK014I, key, "default")
-			return defaultContainerMode
-		}
-
-		log.Info(messages.CSPFK014I, key, "environment")
+		return os.Getenv(key)
 	}
-
-	return os.Getenv(key)
 }
 
-func setupSecretsConfig() (*config.Config, error) {
-	secretsProviderSettings := config.GatherSecretsProviderSettings(annotationsMap)
+func setupSecretsConfig(podAnnotations map[string]string) (*config.Config, error) {
+	secretsProviderSettings := config.GatherSecretsProviderSettings(podAnnotations)
 
 	errLogs, infoLogs := config.ValidateSecretsProviderSettings(secretsProviderSettings)
 	if err := logErrorsAndInfos(errLogs, infoLogs); err != nil {

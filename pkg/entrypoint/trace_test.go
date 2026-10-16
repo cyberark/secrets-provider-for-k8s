@@ -1,10 +1,6 @@
 package entrypoint
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/cyberark/conjur-opentelemetry-tracer/pkg/trace"
@@ -62,8 +58,6 @@ func TestGetTracerConfigFromEnv(t *testing.T) {
 }
 
 func TestGetTracerConfigFromAnnotations(t *testing.T) {
-	tmpDir := t.TempDir()
-
 	testCases := []struct {
 		description       string
 		annotations       map[string]string
@@ -99,35 +93,23 @@ func TestGetTracerConfigFromAnnotations(t *testing.T) {
 		},
 	}
 
-	for i, tc := range testCases {
+	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
-			annotationsFilePath := filepath.Join(tmpDir, fmt.Sprintf("annotations_%d", i))
-			var content strings.Builder
-			for k, v := range tc.annotations {
-				content.WriteString(k + "=\"" + v + "\"\n")
-			}
-			err := os.WriteFile(annotationsFilePath, []byte(content.String()), 0666)
-			assert.NoError(t, err)
+			tracerType, jaegerURL := getTracerConfigFromAnnotations(tc.annotations)
 
-			tracerType, jaegerURL, err := getTracerConfigFromAnnotations(annotationsFilePath)
-
-			assert.NoError(t, err)
 			assert.Equal(t, tc.expectedType, tracerType)
 			assert.Equal(t, tc.expectedJaegerURL, jaegerURL)
 		})
 	}
 
-	t.Run("error on missing file", func(t *testing.T) {
-		tracerType, jaegerURL, err := getTracerConfigFromAnnotations("/nonexistent/path")
-		assert.Error(t, err)
+	t.Run("Noop when there are no annotations", func(t *testing.T) {
+		tracerType, jaegerURL := getTracerConfigFromAnnotations(nil)
 		assert.Equal(t, int(trace.NoopProviderType), int(tracerType))
 		assert.Equal(t, "", jaegerURL)
 	})
 }
 
 func TestGetTracerConfig(t *testing.T) {
-	tmpDir := t.TempDir()
-
 	testCases := []struct {
 		description       string
 		annotations       map[string]string
@@ -158,21 +140,13 @@ func TestGetTracerConfig(t *testing.T) {
 		},
 	}
 
-	for i, tc := range testCases {
+	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
 			for k, v := range tc.environment {
 				t.Setenv(k, v)
 			}
 
-			annotationsFilePath := filepath.Join(tmpDir, fmt.Sprintf("annotations_%d", i))
-			var content strings.Builder
-			for k, v := range tc.annotations {
-				content.WriteString(k + "=\"" + v + "\"\n")
-			}
-			err := os.WriteFile(annotationsFilePath, []byte(content.String()), 0666)
-			assert.NoError(t, err)
-
-			tracerType, jaegerURL := getTracerConfig(annotationsFilePath)
+			tracerType, jaegerURL := getTracerConfig(tc.annotations)
 
 			assert.Equal(t, tc.expectedType, tracerType)
 			assert.Equal(t, tc.expectedJaegerURL, jaegerURL)

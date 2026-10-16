@@ -394,21 +394,14 @@ func TestCustomEnv(t *testing.T) {
 			buf := &bytes.Buffer{}
 			log.InfoLogger.SetOutput(buf)
 
-			// Setup global annotations map
-			annotationsMap = tc.annotations
-
-			defer func() {
-				annotationsMap = nil
-				log.InfoLogger.SetOutput(os.Stdout)
-			}()
+			defer log.InfoLogger.SetOutput(os.Stdout)
 
 			// Setup environment variables
 			for k, v := range tc.environment {
 				t.Setenv(k, v)
 			}
 
-			// Call customEnv
-			result := customEnv(tc.key)
+			result := newCustomEnv(tc.annotations)(tc.key)
 
 			// Assertions
 			assert.Equal(t, tc.expectedValue, result)
@@ -441,4 +434,31 @@ func TestCancelOnSignal(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("context was not cancelled after SIGTERM")
 	}
+}
+
+func TestReadAnnotations(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	t.Run("missing file returns no annotations and no error", func(t *testing.T) {
+		podAnnotations, err := readAnnotations(filepath.Join(tmpDir, "missing"))
+		assert.NoError(t, err)
+		assert.Nil(t, podAnnotations)
+	})
+
+	t.Run("valid file is parsed", func(t *testing.T) {
+		path := filepath.Join(tmpDir, "valid")
+		assert.NoError(t, os.WriteFile(path, []byte(`conjur.org/container-mode="sidecar"`+"\n"), 0666))
+
+		podAnnotations, err := readAnnotations(path)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]string{"conjur.org/container-mode": "sidecar"}, podAnnotations)
+	})
+
+	t.Run("malformed file returns an error", func(t *testing.T) {
+		path := filepath.Join(tmpDir, "malformed")
+		assert.NoError(t, os.WriteFile(path, []byte("not an annotation\n"), 0666))
+
+		_, err := readAnnotations(path)
+		assert.Error(t, err)
+	})
 }
