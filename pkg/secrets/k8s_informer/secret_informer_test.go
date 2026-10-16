@@ -2,6 +2,8 @@ package k8sinformer
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,14 +15,25 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// MockSecretEventNotifier is a mock implementation of SecretEventNotifier for testing
+// MockSecretEventNotifier is a mock implementation of SecretEventNotifier for testing.
+// Events are recorded from the informer's goroutine, so access is synchronized.
 type MockSecretEventNotifier struct {
+	mu     sync.Mutex
 	events []SecretEvent
 }
 
 func (m *MockSecretEventNotifier) NotifySecretEvent(event SecretEvent) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.events = append(m.events, event)
 	return true
+}
+
+// Events returns a copy of the events received so far.
+func (m *MockSecretEventNotifier) Events() []SecretEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.events)
 }
 
 func TestSecretInformerAddEvents(t *testing.T) {
@@ -98,15 +111,15 @@ func TestSecretInformerAddEvents(t *testing.T) {
 
 			time.Sleep(500 * time.Millisecond)
 
-			assert.Len(t, mockNotifier.events, len(tt.expectedEvents), "Number of events does not match expected")
+			assert.Len(t, mockNotifier.Events(), len(tt.expectedEvents), "Number of events does not match expected")
 
 			for i, expectedEvent := range tt.expectedEvents {
-				if i < len(mockNotifier.events) {
-					if mockNotifier.events[i].EventType != expectedEvent {
-						t.Errorf("Expected event %d to be '%s', got '%s'", i, expectedEvent, mockNotifier.events[i].EventType)
+				if i < len(mockNotifier.Events()) {
+					if mockNotifier.Events()[i].EventType != expectedEvent {
+						t.Errorf("Expected event %d to be '%s', got '%s'", i, expectedEvent, mockNotifier.Events()[i].EventType)
 					}
-					if mockNotifier.events[i].Secret.Name != tt.secretName {
-						t.Errorf("Expected event %d secret name to be '%s', got '%s'", i, tt.secretName, mockNotifier.events[i].Secret.Name)
+					if mockNotifier.Events()[i].Secret.Name != tt.secretName {
+						t.Errorf("Expected event %d secret name to be '%s', got '%s'", i, tt.secretName, mockNotifier.Events()[i].Secret.Name)
 					}
 				}
 			}
@@ -452,15 +465,15 @@ func TestSecretInformerUpdateEvents(t *testing.T) {
 
 			time.Sleep(200 * time.Millisecond)
 
-			assert.Len(t, mockNotifier.events, len(tt.expectedEvents), "%s: Number of events does not match expected", tt.description)
-			for i, e := range mockNotifier.events {
+			assert.Len(t, mockNotifier.Events(), len(tt.expectedEvents), "%s: Number of events does not match expected", tt.description)
+			for i, e := range mockNotifier.Events() {
 				t.Logf("Event %d: %s - %s", i, e.EventType, e.Secret.Name)
 			}
 
 			for i, expectedEvent := range tt.expectedEvents {
-				if i < len(mockNotifier.events) {
-					if mockNotifier.events[i].EventType != expectedEvent {
-						t.Errorf("%s: Expected event %d to be '%s', got '%s'", tt.description, i, expectedEvent, mockNotifier.events[i].EventType)
+				if i < len(mockNotifier.Events()) {
+					if mockNotifier.Events()[i].EventType != expectedEvent {
+						t.Errorf("%s: Expected event %d to be '%s', got '%s'", tt.description, i, expectedEvent, mockNotifier.Events()[i].EventType)
 					}
 				}
 			}
@@ -539,7 +552,7 @@ func TestSecretInformerEdgeCases(t *testing.T) {
 			if tt.notifier != nil {
 				mockNotifier := tt.notifier.(*MockSecretEventNotifier)
 				if tt.secret.Labels == nil || tt.secret.Labels[config.ManagedByProviderKey] != "true" {
-					assert.Len(t, mockNotifier.events, 0, "%s: Expected 0 events", tt.name)
+					assert.Len(t, mockNotifier.Events(), 0, "%s: Expected 0 events", tt.name)
 				}
 			}
 		})
@@ -603,11 +616,11 @@ func TestSecretInformerMultipleSecrets(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// Should have 2 events (one for each managed secret)
-	assert.Len(t, mockNotifier.events, 2, "Expected 2 events")
+	assert.Len(t, mockNotifier.Events(), 2, "Expected 2 events")
 
 	// Verify both managed secrets triggered events
 	eventNames := make(map[string]bool)
-	for _, event := range mockNotifier.events {
+	for _, event := range mockNotifier.Events() {
 		if event.EventType != "added" {
 			t.Errorf("Expected 'added' event, got '%s'", event.EventType)
 		}
