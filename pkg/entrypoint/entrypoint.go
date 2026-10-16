@@ -18,8 +18,8 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/clients/conjur"
 	k8sClient "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/clients/k8s"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
-	k8sinformer "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_informer"
-	k8sSecretsStorage "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8sinformer"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8ssecretsstorage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/server"
 	"go.opentelemetry.io/otel/attribute"
@@ -298,7 +298,7 @@ func secretsProvider(
 			StoreType:       secretsConfig.StoreType,
 			SanitizeEnabled: secretsConfig.SanitizeEnabled,
 		},
-		K8sProviderConfig: k8sSecretsStorage.K8sProviderConfig{
+		K8sProviderConfig: k8ssecretsstorage.K8sProviderConfig{
 			PodNamespace:       secretsConfig.PodNamespace,
 			RequiredK8sSecrets: secretsConfig.RequiredK8sSecrets,
 			NamespaceAllowlist: namespaceAllowlist,

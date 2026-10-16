@@ -2,7 +2,7 @@ package pushtofile
 
 import (
 	"fmt"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 )
 
 type standardTemplate struct {

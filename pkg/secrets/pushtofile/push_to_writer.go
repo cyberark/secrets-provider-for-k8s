@@ -3,7 +3,7 @@ package pushtofile
 import (
 	"bytes"
 	"fmt"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
 	"io"
 	"os"

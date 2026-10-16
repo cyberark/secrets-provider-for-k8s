@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"github.com/stretchr/testify/assert"
 )
 

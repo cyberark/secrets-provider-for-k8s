@@ -15,8 +15,8 @@ import (
 	logger "github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
-	k8sinformer "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_informer"
-	k8sSecretsStorage "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8sinformer"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8ssecretsstorage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/server"
 	"github.com/stretchr/testify/assert"
@@ -698,7 +698,7 @@ func TestNewProviderForType(t *testing.T) {
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "k8s_secrets",
 			},
-			K8sProviderConfig: k8sSecretsStorage.K8sProviderConfig{},
+			K8sProviderConfig: k8ssecretsstorage.K8sProviderConfig{},
 		})
 		require.Nil(t, err)
 		assert.NotNil(t, provider.Provide)

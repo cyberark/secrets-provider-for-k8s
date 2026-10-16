@@ -12,8 +12,8 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/clients/conjur"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
-	k8sinformer "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_informer"
-	k8sSecretsStorage "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8sinformer"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8ssecretsstorage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/server"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
@@ -38,7 +38,7 @@ type CommonProviderConfig struct {
 // Provider.
 type ProviderConfig struct {
 	CommonProviderConfig
-	k8sSecretsStorage.K8sProviderConfig
+	k8ssecretsstorage.K8sProviderConfig
 	pushtofile.P2FProviderConfig
 }
 
@@ -52,7 +52,7 @@ type ProviderFunc func() (updated bool, err error)
 type RepeatableProviderFunc func() error
 
 // K8sSecretsCleaner removes keys that were deleted from a K8s Secret's
-// conjur-map. It is implemented by *k8sSecretsStorage.K8sProvider and used to
+// conjur-map. It is implemented by *k8ssecretsstorage.K8sProvider and used to
 // handle informer update events.
 type K8sSecretsCleaner interface {
 	ProvideWithCleanup(keysToRemove map[string][]string) (bool, error)
@@ -79,7 +79,7 @@ func NewProviderForType(
 ) (Provider, []error) {
 	switch providerConfig.StoreType {
 	case config.K8s:
-		provider := k8sSecretsStorage.NewProvider(
+		provider := k8ssecretsstorage.NewProvider(
 			traceContext,
 			secretsRetrieverFunc,
 			providerConfig.CommonProviderConfig.SanitizeEnabled,

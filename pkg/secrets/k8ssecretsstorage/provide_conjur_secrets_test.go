@@ -18,8 +18,8 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
 	conjurMocks "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/clients/conjur/mocks"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
-	filetemplates "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
-	k8sStorageMocks "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage/mocks"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
+	k8sStorageMocks "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8ssecretsstorage/mocks"
 )
 
 var testConjurSecrets = map[string]string{

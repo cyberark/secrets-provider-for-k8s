@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
-	filetemplates "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"go.opentelemetry.io/otel"
 	"gopkg.in/yaml.v2"
 	v1 "k8s.io/api/core/v1"
