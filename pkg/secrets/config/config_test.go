@@ -985,3 +985,15 @@ func TestContainerModeRunsOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingValue(t *testing.T) {
+	const annotationKey, envVar = "conjur.org/example", "EXAMPLE"
+
+	assert.Equal(t, "", settingValue(map[string]string{}, annotationKey, envVar))
+	assert.Equal(t, "env", settingValue(map[string]string{envVar: "env"}, annotationKey, envVar))
+	assert.Equal(t, "annotation", settingValue(map[string]string{annotationKey: "annotation", envVar: "env"}, annotationKey, envVar))
+	assert.Equal(t, "env", settingValue(map[string]string{annotationKey: "", envVar: "env"}, annotationKey, envVar))
+
+	assert.False(t, settingInBoth(map[string]string{envVar: "env"}, annotationKey, envVar))
+	assert.True(t, settingInBoth(map[string]string{annotationKey: "annotation", envVar: "env"}, annotationKey, envVar))
+}

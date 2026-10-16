@@ -51,10 +51,23 @@ func (m ContainerMode) RunsOnce() bool {
 // resolveContainerMode returns the container mode from the given settings.
 // The annotation takes precedence over the CONTAINER_MODE environment variable.
 func resolveContainerMode(settings map[string]string) ContainerMode {
-	if mode := settings[ContainerModeKey]; mode != "" {
-		return ContainerMode(mode)
+	return ContainerMode(settingValue(settings, ContainerModeKey, "CONTAINER_MODE"))
+}
+
+// settingValue returns the value of a setting that can be configured with
+// either a Pod annotation or an environment variable. The annotation takes
+// precedence.
+func settingValue(settings map[string]string, annotationKey, envVar string) string {
+	if value := settings[annotationKey]; value != "" {
+		return value
 	}
-	return ContainerMode(settings["CONTAINER_MODE"])
+	return settings[envVar]
+}
+
+// settingInBoth reports whether a setting is configured with both a Pod
+// annotation and an environment variable.
+func settingInBoth(settings map[string]string, annotationKey, envVar string) bool {
+	return settings[annotationKey] != "" && settings[envVar] != ""
 }
 
 // Config defines the configuration parameters
@@ -245,15 +258,11 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 		}
 	}
 
-	annotRetryCountLimit := envAndAnnots[retryCountLimitKey]
-	envRetryCountLimit := envAndAnnots["RETRY_COUNT_LIMIT"]
-	if annotRetryCountLimit != "" && envRetryCountLimit != "" {
+	if settingInBoth(envAndAnnots, retryCountLimitKey, "RETRY_COUNT_LIMIT") {
 		infoList = append(infoList, fmt.Errorf(messages.CSPFK012I, "RetryCountLimit", "RETRY_COUNT_LIMIT", retryCountLimitKey))
 	}
 
-	annotRetryIntervalSec := envAndAnnots[retryIntervalSecKey]
-	envRetryIntervalSec := envAndAnnots["RETRY_INTERVAL_SEC"]
-	if annotRetryIntervalSec != "" && envRetryIntervalSec != "" {
+	if settingInBoth(envAndAnnots, retryIntervalSecKey, "RETRY_INTERVAL_SEC") {
 		infoList = append(infoList, fmt.Errorf(messages.CSPFK012I, "RetryIntervalSec", "RETRY_INTERVAL_SEC", retryIntervalSecKey))
 	}
 
@@ -265,7 +274,7 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 	}
 
 	containerMode := resolveContainerMode(envAndAnnots)
-	if envAndAnnots[ContainerModeKey] != "" && envAndAnnots["CONTAINER_MODE"] != "" {
+	if settingInBoth(envAndAnnots, ContainerModeKey, "CONTAINER_MODE") {
 		infoList = append(infoList, fmt.Errorf(messages.CSPFK012I, "ContainerMode", "CONTAINER_MODE", ContainerModeKey))
 	}
 
@@ -275,10 +284,7 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 	// - must not have required K8s secrets (standalone uses label-based mode only)
 	// - must not be file store type
 	if containerMode == ContainerModeStandalone {
-		namespaceAllowlist := envAndAnnots[NamespaceAllowlistKey]
-		if namespaceAllowlist == "" {
-			namespaceAllowlist = envAndAnnots["NAMESPACE_ALLOWLIST"]
-		}
+		namespaceAllowlist := settingValue(envAndAnnots, NamespaceAllowlistKey, "NAMESPACE_ALLOWLIST")
 		trimmed := strings.TrimSpace(namespaceAllowlist)
 		if trimmed != "" {
 			if trimmed == "*" {
@@ -302,10 +308,7 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 func NewConfig(settings map[string]string) *Config {
 	podNamespace := settings["MY_POD_NAMESPACE"]
 
-	storeType := settings[SecretsDestinationKey]
-	if storeType == "" {
-		storeType = settings["SECRETS_DESTINATION"]
-	}
+	storeType := settingValue(settings, SecretsDestinationKey, "SECRETS_DESTINATION")
 
 	k8sSecretsArr := []string{}
 	if storeType != "file" {
@@ -314,20 +317,14 @@ func NewConfig(settings map[string]string) *Config {
 
 	containerMode := resolveContainerMode(settings)
 
-	retryCountLimitStr := settings[retryCountLimitKey]
-	if retryCountLimitStr == "" {
-		retryCountLimitStr = settings["RETRY_COUNT_LIMIT"]
-	}
+	retryCountLimitStr := settingValue(settings, retryCountLimitKey, "RETRY_COUNT_LIMIT")
 	defaultRetryLimit := DefaultRetryCountLimit
 	if retryCountLimitStr == "" && containerMode == ContainerModeStandalone {
 		defaultRetryLimit = DefaultRetryCountLimitStandalone
 	}
 	retryCountLimit := parseIntFromStringOrDefault(retryCountLimitStr, defaultRetryLimit, MinRetryCountLimit)
 
-	retryIntervalSecStr := settings[retryIntervalSecKey]
-	if retryIntervalSecStr == "" {
-		retryIntervalSecStr = settings["RETRY_INTERVAL_SEC"]
-	}
+	retryIntervalSecStr := settingValue(settings, retryIntervalSecKey, "RETRY_INTERVAL_SEC")
 	retryIntervalSec := parseIntFromStringOrDefault(retryIntervalSecStr, DefaultRetryIntervalSec, MinRetryIntervalSec)
 
 	refreshIntervalStr := settings[SecretsRefreshIntervalKey]
@@ -339,21 +336,11 @@ func NewConfig(settings map[string]string) *Config {
 	// ignore errors here, if the interval string is null, zero is returned
 	refreshInterval, _ := time.ParseDuration(refreshIntervalStr)
 
-	sanitizeEnableStr := settings[RemoveDeletedSecretsKey]
-	if sanitizeEnableStr == "" {
-		sanitizeEnableStr = settings["REMOVE_DELETED_SECRETS"]
-	}
+	sanitizeEnableStr := settingValue(settings, RemoveDeletedSecretsKey, "REMOVE_DELETED_SECRETS")
 	sanitizeEnable := parseBoolFromStringOrDefault(sanitizeEnableStr, DefaultSanitizeEnabled)
 
-	namespaceAllowlist := settings[NamespaceAllowlistKey]
-	if namespaceAllowlist == "" {
-		namespaceAllowlist = settings["NAMESPACE_ALLOWLIST"]
-	}
-
-	serverAddress := settings[ServerAddressKey]
-	if serverAddress == "" {
-		serverAddress = settings["SERVER_ADDRESS"]
-	}
+	namespaceAllowlist := settingValue(settings, NamespaceAllowlistKey, "NAMESPACE_ALLOWLIST")
+	serverAddress := settingValue(settings, ServerAddressKey, "SERVER_ADDRESS")
 
 	return &Config{
 		PodNamespace:           podNamespace,
