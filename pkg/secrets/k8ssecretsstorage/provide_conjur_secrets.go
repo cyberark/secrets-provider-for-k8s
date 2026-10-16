@@ -120,7 +120,7 @@ func NewProvider(
 	retrieveConjurSecrets conjur.RetrieveSecretsFunc,
 	sanitizeEnabled bool,
 	config K8sProviderConfig,
-) K8sProvider {
+) *K8sProvider {
 	return newProvider(
 		k8sProviderDeps{
 			k8s: k8sAccessDeps{
@@ -152,8 +152,8 @@ func newProvider(
 	sanitizeEnabled bool,
 	config K8sProviderConfig,
 	traceContext context.Context,
-) K8sProvider {
-	return K8sProvider{
+) *K8sProvider {
+	return &K8sProvider{
 		k8s:                providerDeps.k8s,
 		conjur:             providerDeps.conjur,
 		log:                providerDeps.log,

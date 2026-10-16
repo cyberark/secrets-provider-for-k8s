@@ -12,7 +12,8 @@ import (
 	"go.opentelemetry.io/otel"
 )
 
-type fileProvider struct {
+// FileProvider is the secrets provider for Push-to-File mode.
+type FileProvider struct {
 	retrieveSecretsFunc conjur.RetrieveSecretsFunc
 	secretGroups        []*SecretGroup
 	traceContext        context.Context
@@ -38,7 +39,7 @@ func NewProvider(
 	retrieveSecretsFunc conjur.RetrieveSecretsFunc,
 	sanitizeEnabled bool,
 	config P2FProviderConfig,
-) (*fileProvider, []error) {
+) (*FileProvider, []error) {
 
 	secretGroups, err := NewSecretGroups(config.SecretFileBasePath,
 		config.TemplateFileBasePath, config.AnnotationsMap)
@@ -46,7 +47,7 @@ func NewProvider(
 		return nil, err
 	}
 
-	return &fileProvider{
+	return &FileProvider{
 		retrieveSecretsFunc: retrieveSecretsFunc,
 		secretGroups:        secretGroups,
 		traceContext:        nil,
@@ -56,7 +57,7 @@ func NewProvider(
 }
 
 // Provide implements a ProviderFunc to retrieve and push secrets to the filesystem.
-func (p fileProvider) Provide() (bool, error) {
+func (p *FileProvider) Provide() (bool, error) {
 	return provideWithDeps(
 		p.traceContext,
 		p.secretGroups,
@@ -69,7 +70,7 @@ func (p fileProvider) Provide() (bool, error) {
 	)
 }
 
-func (p *fileProvider) SetTraceContext(ctx context.Context) {
+func (p *FileProvider) SetTraceContext(ctx context.Context) {
 	p.traceContext = ctx
 }
 

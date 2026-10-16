@@ -77,9 +77,9 @@ type annotationType int
 // Represents each annotation input value type,
 // used during input value validation
 const (
-	TYPESTRING annotationType = iota
-	TYPEINT
-	TYPEBOOL
+	typeString annotationType = iota
+	typeInt
+	typeBool
 )
 
 type annotationRestraints struct {
@@ -114,22 +114,22 @@ const (
 
 // Define supported annotation keys for Secrets Provider config, as well as value restraints for each
 var secretsProviderAnnotations = map[string]annotationRestraints{
-	AuthnIdentityKey:          {TYPESTRING, []string{}},
-	JwtTokenPath:              {TYPESTRING, []string{}},
-	ContainerModeKey:          {TYPESTRING, []string{string(ContainerModeInit), string(ContainerModeApplication), string(ContainerModeSidecar), string(ContainerModeStandalone)}},
-	NamespaceAllowlistKey:     {TYPESTRING, []string{}},
-	SecretsDestinationKey:     {TYPESTRING, []string{"file", "k8s_secrets"}},
-	k8sSecretsKey:             {TYPESTRING, []string{}},
-	retryCountLimitKey:        {TYPEINT, []string{}},
-	retryIntervalSecKey:       {TYPEINT, []string{}},
-	SecretsRefreshIntervalKey: {TYPESTRING, []string{}},
-	SecretsRefreshEnabledKey:  {TYPEBOOL, []string{}},
-	RemoveDeletedSecretsKey:   {TYPEBOOL, []string{}},
-	debugLoggingKey:           {TYPEBOOL, []string{}},
-	logLevelKey:               {TYPESTRING, []string{"debug", "info", "warn", "error"}},
-	logTracesKey:              {TYPEBOOL, []string{}},
-	jaegerCollectorUrl:        {TYPESTRING, []string{}},
-	ServerAddressKey:          {TYPESTRING, []string{}},
+	AuthnIdentityKey:          {typeString, []string{}},
+	JwtTokenPath:              {typeString, []string{}},
+	ContainerModeKey:          {typeString, []string{string(ContainerModeInit), string(ContainerModeApplication), string(ContainerModeSidecar), string(ContainerModeStandalone)}},
+	NamespaceAllowlistKey:     {typeString, []string{}},
+	SecretsDestinationKey:     {typeString, []string{"file", "k8s_secrets"}},
+	k8sSecretsKey:             {typeString, []string{}},
+	retryCountLimitKey:        {typeInt, []string{}},
+	retryIntervalSecKey:       {typeInt, []string{}},
+	SecretsRefreshIntervalKey: {typeString, []string{}},
+	SecretsRefreshEnabledKey:  {typeBool, []string{}},
+	RemoveDeletedSecretsKey:   {typeBool, []string{}},
+	debugLoggingKey:           {typeBool, []string{}},
+	logLevelKey:               {typeString, []string{"debug", "info", "warn", "error"}},
+	logTracesKey:              {typeBool, []string{}},
+	jaegerCollectorUrl:        {typeString, []string{}},
+	ServerAddressKey:          {typeString, []string{}},
 }
 
 // Define supported annotation key prefixes for Push to File config, as well as value restraints for each.
@@ -137,12 +137,12 @@ var secretsProviderAnnotations = map[string]annotationRestraints{
 // The values listed here will confirm hardcoded formatting, dynamic annotation content will
 // be validated when used.
 var pushToFileAnnotationPrefixes = map[string]annotationRestraints{
-	"conjur.org/conjur-secrets.":             {TYPESTRING, []string{}},
-	"conjur.org/conjur-secrets-policy-path.": {TYPESTRING, []string{}},
-	"conjur.org/secret-file-path.":           {TYPESTRING, []string{}},
-	"conjur.org/secret-file-format.":         {TYPESTRING, []string{"yaml", "json", "dotenv", "bash", "properties", "template"}},
-	"conjur.org/secret-file-permissions.":    {TYPESTRING, []string{}},
-	"conjur.org/secret-file-template.":       {TYPESTRING, []string{}},
+	"conjur.org/conjur-secrets.":             {typeString, []string{}},
+	"conjur.org/conjur-secrets-policy-path.": {typeString, []string{}},
+	"conjur.org/secret-file-path.":           {typeString, []string{}},
+	"conjur.org/secret-file-format.":         {typeString, []string{"yaml", "json", "dotenv", "bash", "properties", "template"}},
+	"conjur.org/secret-file-permissions.":    {typeString, []string{}},
+	"conjur.org/secret-file-template.":       {typeString, []string{}},
 }
 
 // Define environment variables used in Secrets Provider config
@@ -390,15 +390,15 @@ func validateAnnotationKey(key string) (string, map[string]annotationRestraints,
 
 func validateAnnotationValue(key string, value string, acceptedValueInfo annotationRestraints) error {
 	switch targetType := acceptedValueInfo.allowedType; targetType {
-	case TYPEINT:
+	case typeInt:
 		if _, err := strconv.Atoi(value); err != nil {
 			return fmt.Errorf(messages.CSPFK042E, key, value, "Integer")
 		}
-	case TYPEBOOL:
+	case typeBool:
 		if _, err := strconv.ParseBool(value); err != nil {
 			return fmt.Errorf(messages.CSPFK042E, key, value, "Boolean")
 		}
-	case TYPESTRING:
+	case typeString:
 		acceptedValues := acceptedValueInfo.allowedValues
 		if len(acceptedValues) > 0 && !valueInArray(value, acceptedValues) {
 			return fmt.Errorf(messages.CSPFK043E, key, value, acceptedValues)

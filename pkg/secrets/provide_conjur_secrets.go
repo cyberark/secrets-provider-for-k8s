@@ -47,10 +47,6 @@ type ProviderConfig struct {
 // whether any target secret files or Kubernetes Secrets have been updated.
 type ProviderFunc func() (updated bool, err error)
 
-// RepeatableProviderFunc describes a function type that is capable of looping
-// indefinitely while providing secrets to unspecified targets.
-type RepeatableProviderFunc func() error
-
 // K8sSecretsCleaner removes keys that were deleted from a K8s Secret's
 // conjur-map. It is implemented by *k8ssecretsstorage.K8sProvider and used to
 // handle informer update events.
@@ -69,7 +65,7 @@ type Provider struct {
 
 // ProviderFactory defines a function type for creating a Provider given a
 // RetrieveSecretsFunc and ProviderConfig.
-type ProviderFactory func(traceContent context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig ProviderConfig) (Provider, []error)
+type ProviderFactory func(traceContext context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig ProviderConfig) (Provider, []error)
 
 // NewProviderForType returns a Provider responsible for providing secrets in a given mode.
 func NewProviderForType(
@@ -85,7 +81,7 @@ func NewProviderForType(
 			providerConfig.CommonProviderConfig.SanitizeEnabled,
 			providerConfig.K8sProviderConfig,
 		)
-		return Provider{Provide: provider.Provide, Cleaner: &provider}, nil
+		return Provider{Provide: provider.Provide, Cleaner: provider}, nil
 	case config.File:
 		provider, err := pushtofile.NewProvider(
 			secretsRetrieverFunc,

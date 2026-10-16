@@ -67,7 +67,7 @@ func (m testMocks) setPermissions(denyConjurRetrieve, denyK8sRetrieve,
 	}
 }
 
-func (m testMocks) newProvider(requiredSecrets []string) K8sProvider {
+func (m testMocks) newProvider(requiredSecrets []string) *K8sProvider {
 	return newProvider(
 		k8sProviderDeps{
 			k8s: k8sAccessDeps{
