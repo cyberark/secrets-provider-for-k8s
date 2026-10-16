@@ -252,6 +252,27 @@ func TestStartSecretsProvider(t *testing.T) {
 				assert.Contains(t, logs, "CSPFK015E")
 			},
 		},
+		{
+			description: "standalone mode fails when HTTP server can't be created",
+			environment: editableMap(env).Copy().Edit("SERVER_ADDRESS", "invalid-address"),
+			annotations: editableMap{
+				"conjur.org/authn-identity":      "host/alice",
+				"conjur.org/container-mode":      "standalone",
+				"conjur.org/secrets-destination": "k8s_secrets",
+			},
+			retrieverFactory: mockRetrieverFactory{
+				retriever: mockRetriever{}.Retrieve,
+			},
+			providerFactory: mockProviderFactory{
+				providerFunc: func() (bool, error) {
+					return true, nil
+				},
+			},
+			assertions: func(t *testing.T, code int, logs string) {
+				assert.Equal(t, 1, code)
+				assert.Contains(t, logs, "CSPFK094E")
+			},
+		},
 	}
 
 	for _, tc := range TestCases {

@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Fixed
 - Standalone mode no longer exits after a secret refresh failure. It keeps running
   and reports not ready on `/readyz` until a later refresh succeeds.
+- Standalone mode now exits with a non-zero code when the HTTP server for the health
+  and readiness probes fails to start, instead of exiting successfully.
 
 ## [1.11.1] - 2026-08-03
 

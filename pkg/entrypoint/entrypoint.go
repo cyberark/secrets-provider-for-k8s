@@ -132,7 +132,7 @@ func startSecretsProviderWithDeps(
 		var err error
 		httpServer, err = server.NewServer(secretsConfig.ServerAddress)
 		if err != nil {
-			log.Error(messages.CSPFK094E, err)
+			logError(fmt.Sprintf(messages.CSPFK094E, err))
 			return
 		}
 
