@@ -261,18 +261,7 @@ func RunSecretsProvider(
 	// from the periodicSecretProvider() or informerTriggeredProvider() function
 	if config.SecretRefreshInterval > 0 || config.InformerEvents != nil {
 		// Wait on both quit signal and error channel if goroutines are running
-		select {
-		case <-config.ProviderQuit:
-			break
-		case err = <-periodicError:
-			// Periodic provider in standalone mode should keep working. Errors may be
-			// fixable without a container restart, and stopping the container could affect
-			// many workloads if it's a transient error.
-			if config.Mode != "standalone" {
-				break
-			}
-			err = nil // reset error to keep running
-		}
+		err = waitForQuitOrError(config.Mode, config.ProviderQuit, periodicError)
 
 		// Allow the background goroutines to gracefully shut down
 		// Kill the ticker if running
@@ -301,6 +290,24 @@ func RunSecretsProvider(
 	return err
 }
 
+// waitForQuitOrError blocks until quit is signaled, or until a refresh error
+// is received in a mode that should stop on errors. In standalone mode errors
+// are tolerated: they may be fixable without a container restart, and stopping
+// the container could affect many workloads if it's a transient error.
+// Readiness has already been set to false by the goroutine that reported the error.
+func waitForQuitOrError(mode string, quit <-chan struct{}, errs <-chan error) error {
+	for {
+		select {
+		case <-quit:
+			return nil
+		case err := <-errs:
+			if mode != "standalone" {
+				return err
+			}
+		}
+	}
+}
+
 type periodicConfig struct {
 	ticker        *time.Ticker
 	periodicQuit  <-chan struct{}
@@ -325,7 +332,11 @@ func periodicSecretProvider(
 				err = status.SetSecretsUpdated()
 			}
 			if err != nil {
-				config.periodicError <- err
+				select {
+				case config.periodicError <- err:
+				case <-config.periodicQuit:
+					return
+				}
 			}
 		}
 	}
@@ -371,7 +382,11 @@ func informerTriggeredProvider(
 			err = status.SetSecretsUpdated()
 		}
 		if err != nil {
-			config.periodicError <- err
+			// Don't block forever if RunSecretsProvider has stopped listening
+			select {
+			case config.periodicError <- err:
+			case <-config.periodicQuit:
+			}
 		}
 		debounceTimer = nil
 		timerChan = nil

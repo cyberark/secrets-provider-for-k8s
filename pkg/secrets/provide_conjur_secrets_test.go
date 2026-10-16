@@ -386,12 +386,23 @@ func TestRunSecretsProvider(t *testing.T) {
 			description:    "badProvider for standalone container",
 			mode:           "standalone",
 			interval:       time.Duration(100) * time.Millisecond,
-			testTime:       time.Duration(250) * time.Millisecond,
-			expectedCount:  2, // In standalone mode, the provider is called once at the beginning and once more after the first failure when it retries, then it fails
+			testTime:       time.Duration(350) * time.Millisecond,
+			expectedCount:  4, // In standalone mode, failures don't stop the provider: initial call plus refreshes at 100ms, 200ms and 300ms
 			expectProvided: false,
 			expectUpdated:  false,
 			provider:       badProvider(),
-			assertOn:       "success", // The error will be reset to nil in standalone mode so that the provider continues to be retried
+			assertOn:       "success", // Errors are reset to nil in standalone mode so the provider keeps running until told to quit
+		},
+		{
+			description:    "goodAtFirstThenBadProvider for standalone container",
+			mode:           "standalone",
+			interval:       time.Duration(100) * time.Millisecond,
+			testTime:       time.Duration(350) * time.Millisecond,
+			expectedCount:  4, // Keeps refreshing after the first refresh failure instead of exiting
+			expectProvided: true,
+			expectUpdated:  false,
+			provider:       goodAtFirstThenBadProvider(2),
+			assertOn:       "success",
 		},
 		{
 			description:    "goodAtFirstThenBadProvider for sidecar",
@@ -817,4 +828,40 @@ func TestInformerTriggeredProviderBatching(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWaitForQuitOrError(t *testing.T) {
+	refreshErr := errors.New("Failed to Provide")
+
+	t.Run("quit returns nil", func(t *testing.T) {
+		quit := make(chan struct{})
+		close(quit)
+		assert.NoError(t, waitForQuitOrError("sidecar", quit, make(chan error)))
+	})
+
+	t.Run("sidecar returns first error", func(t *testing.T) {
+		errs := make(chan error, 1)
+		errs <- refreshErr
+		assert.Equal(t, refreshErr, waitForQuitOrError("sidecar", make(chan struct{}), errs))
+	})
+
+	t.Run("standalone ignores errors until quit", func(t *testing.T) {
+		quit := make(chan struct{})
+		errs := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- waitForQuitOrError("standalone", quit, errs) }()
+
+		// Unbuffered sends only complete once the loop has received them,
+		// proving it's still running after each error
+		errs <- refreshErr
+		errs <- refreshErr
+		close(quit)
+
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(time.Second):
+			t.Fatal("waitForQuitOrError did not return after quit")
+		}
+	})
 }

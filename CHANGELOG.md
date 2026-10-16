@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   registry instead of a local SaaS check, so support for Self-Hosted is decided
   in the SDK. (CNJR-13122)
 
+### Fixed
+- Standalone mode no longer exits after a secret refresh failure. It keeps running
+  and reports not ready on `/readyz` until a later refresh succeeds.
+
 ## [1.11.1] - 2026-08-03
 
 ### Security
