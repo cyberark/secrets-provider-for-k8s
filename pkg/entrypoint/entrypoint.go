@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	defaultContainerMode       = "init"
+	defaultContainerMode       = string(config.ContainerModeInit)
 	defaultAnnotationsFilePath = "/conjur/podinfo/annotations"
 	defaultSecretsBasePath     = "/conjur/secrets"
 	defaultTemplatesBasePath   = "/conjur/templates"
@@ -123,12 +123,12 @@ func startSecretsProviderWithDeps(
 		return
 	}
 
-	containerMode := getContainerMode()
-	runOnce := containerMode != "sidecar" && containerMode != "standalone"
+	containerMode := secretsConfig.ContainerMode
+	runOnce := containerMode.RunsOnce()
 
 	// Create HTTP server for standalone mode (supports both k8s_secrets and push-to-file)
 	var httpServer *server.Server
-	if containerMode == "standalone" {
+	if containerMode == config.ContainerModeStandalone {
 		var err error
 		httpServer, err = server.NewServer(secretsConfig.ServerAddress)
 		if err != nil {
@@ -193,7 +193,6 @@ func startSecretsProviderWithDeps(
 		runCtx,
 		secrets.ProviderRefreshConfig{
 			Mode:                  containerMode,
-			RunOnce:               runOnce,
 			SecretRefreshInterval: secretsConfig.SecretsRefreshInterval,
 			InformerEvents:        informerEventsChan,
 			K8sCleaner:            provider.Cleaner,
@@ -278,7 +277,7 @@ func secretsProvider(
 
 	// Resolve namespace allowlist for standalone mode
 	var namespaceAllowlist config.NamespaceAllowlistSet
-	if secretsConfig.ContainerMode == "standalone" {
+	if secretsConfig.ContainerMode == config.ContainerModeStandalone {
 		parsedAllowlist, err := config.ParseNamespaceAllowlist(secretsConfig.NamespaceAllowlist)
 		if err != nil {
 			log.Error(err.Error())
@@ -386,14 +385,4 @@ func logErrorsAndInfos(errLogs []error, infoLogs []error) error {
 		return errors.New("fatal errors occurred, check Secrets Provider logs")
 	}
 	return nil
-}
-
-func getContainerMode() string {
-	containerMode := "init"
-	if mode, exists := annotationsMap[secretsConfigProvider.ContainerModeKey]; exists {
-		containerMode = mode
-	} else if mode = os.Getenv("CONTAINER_MODE"); mode == "sidecar" || mode == "application" || mode == "standalone" {
-		containerMode = mode
-	}
-	return containerMode
 }

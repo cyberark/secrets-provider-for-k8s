@@ -156,8 +156,7 @@ func RetryableSecretProvider(
 // ProviderRefreshConfig specifies the secret refresh configuration
 // for a repeatable secret provider.
 type ProviderRefreshConfig struct {
-	Mode                  string
-	RunOnce               bool // true for init/application: run once, return on errors
+	Mode                  config.ContainerMode
 	SecretRefreshInterval time.Duration
 	InformerEvents        <-chan k8sinformer.SecretEvent
 	// K8sCleaner handles keys removed from a K8s Secret's conjur-map on informer
@@ -205,8 +204,9 @@ func RunSecretsProvider(
 		return err
 	}
 
+	runOnce := cfg.Mode.RunsOnce()
 	_, err := provideSecrets()
-	if err != nil && cfg.RunOnce {
+	if err != nil && runOnce {
 		// Return immediately upon error, except when running in sidecar/standalone mode
 		// In these modes the error may fixable without a container restart
 		return err
@@ -217,12 +217,12 @@ func RunSecretsProvider(
 	// SetSecretsProvided only runs if initial provisioning succeeded
 	if err == nil {
 		// In sidecar or standalone mode provider should keep running even if this fails
-		if err := status.SetSecretsProvided(); err != nil && cfg.RunOnce {
+		if err := status.SetSecretsProvided(); err != nil && runOnce {
 			return err
 		}
 	}
 
-	if cfg.RunOnce {
+	if runOnce {
 		return nil
 	}
 
@@ -267,13 +267,13 @@ func RunSecretsProvider(
 // are tolerated: they may be fixable without a container restart, and stopping
 // the container could affect many workloads if it's a transient error.
 // Readiness has already been set to false by the goroutine that reported the error.
-func waitForQuitOrError(ctx context.Context, mode string, errs <-chan error) error {
+func waitForQuitOrError(ctx context.Context, mode config.ContainerMode, errs <-chan error) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-errs:
-			if mode != "standalone" {
+			if mode != config.ContainerModeStandalone {
 				return err
 			}
 		}

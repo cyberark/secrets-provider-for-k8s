@@ -13,6 +13,7 @@ import (
 
 	logger "github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
 	k8sinformer "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_informer"
 	k8sSecretsStorage "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
@@ -241,7 +242,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 func TestRunSecretsProvider(t *testing.T) {
 	testCases := []struct {
 		description    string
-		mode           string
+		mode           config.ContainerMode
 		interval       time.Duration
 		testTime       time.Duration // total test time for all tests must be less than 3m
 		expectedCount  int
@@ -253,7 +254,7 @@ func TestRunSecretsProvider(t *testing.T) {
 	}{
 		{
 			description:    "init container, happy path",
-			mode:           "init",
+			mode:           config.ContainerModeInit,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -264,7 +265,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "sidecar container, happy path, no targets updated",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -275,7 +276,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "standalone container, happy path, no targets updated",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -286,7 +287,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "sidecar container, happy path, targets updated",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -298,7 +299,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "standalone container, happy path, targets updated",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -310,7 +311,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "sidecar with zero duration",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(0) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -321,7 +322,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "application mode, happy path",
-			mode:           "application",
+			mode:           config.ContainerModeApplication,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectProvided: true,
@@ -335,7 +336,7 @@ func TestRunSecretsProvider(t *testing.T) {
 			// Note the ticker is started after the first provideSecrets call so
 			// that delay is added to the duration
 			description:    "sidecar with slow provider",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+providerDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -350,7 +351,7 @@ func TestRunSecretsProvider(t *testing.T) {
 			// slower receiver. Secrets Provider is expected to be called every largeProviderDelayMsecs
 			// The first timer tick is delayed by duration so that is added to the test time.
 			description:    "sidecar with duration less than fetch time",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(3250+10) * time.Millisecond,
 			expectedCount:  7,
@@ -361,7 +362,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "badProvider for init container",
-			mode:           "init",
+			mode:           config.ContainerModeInit,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -372,7 +373,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "badProvider for sidecar",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -383,7 +384,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "badProvider for standalone container",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(350) * time.Millisecond,
 			expectedCount:  4, // In standalone mode, failures don't stop the provider: initial call plus refreshes at 100ms, 200ms and 300ms
@@ -394,7 +395,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "goodAtFirstThenBadProvider for standalone container",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(350) * time.Millisecond,
 			expectedCount:  4, // Keeps refreshing after the first refresh failure instead of exiting
@@ -405,7 +406,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "goodAtFirstThenBadProvider for sidecar",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(350) * time.Millisecond,
 			expectedCount:  1,
@@ -431,13 +432,12 @@ func TestRunSecretsProvider(t *testing.T) {
 			defer cancel()
 			refreshConfig := ProviderRefreshConfig{
 				Mode:                  tc.mode,
-				RunOnce:               tc.mode != "sidecar" && tc.mode != "standalone",
 				SecretRefreshInterval: tc.interval,
 			}
 
 			// Create HTTP server for standalone mode
 			var httpServer *server.Server
-			if tc.mode == "standalone" {
+			if tc.mode == config.ContainerModeStandalone {
 				var err2 error
 				httpServer, err2 = server.NewServer("127.0.0.1:0")
 				assert.NoError(t, err2)
@@ -505,8 +505,7 @@ func TestRunSecretsProviderSidecarBlocksUntilCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
-		Mode:                  "sidecar",
-		RunOnce:               false,
+		Mode:                  config.ContainerModeSidecar,
 		SecretRefreshInterval: time.Duration(0), // No periodic refresh
 		InformerEvents:        nil,              // No informer
 	}
@@ -558,7 +557,7 @@ func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
-		Mode:                  "standalone",
+		Mode:                  config.ContainerModeStandalone,
 		SecretRefreshInterval: 0,
 	}
 
@@ -623,7 +622,7 @@ func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *tes
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
-		Mode:                  "standalone",
+		Mode:                  config.ContainerModeStandalone,
 		SecretRefreshInterval: 300 * time.Millisecond,
 	}
 
@@ -759,14 +758,14 @@ func TestInformerTriggeredProviderBatching(t *testing.T) {
 			eventsChan := make(chan k8sinformer.SecretEvent, 100)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			config := informerConfig{
+			cfg := informerConfig{
 				informerEvents: eventsChan,
 				errors:         make(chan error, 1),
 				onSetReady:     func(error) {},
 			}
 			stopped := make(chan struct{})
 			go func() {
-				informerTriggeredProvider(ctx, mockProv.provide, config, updater.fileUpdater)
+				informerTriggeredProvider(ctx, mockProv.provide, cfg, updater.fileUpdater)
 				close(stopped)
 			}()
 
@@ -820,13 +819,13 @@ func TestWaitForQuitOrError(t *testing.T) {
 	t.Run("cancellation returns nil", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		assert.NoError(t, waitForQuitOrError(ctx, "sidecar", make(chan error)))
+		assert.NoError(t, waitForQuitOrError(ctx, config.ContainerModeSidecar, make(chan error)))
 	})
 
 	t.Run("sidecar returns first error", func(t *testing.T) {
 		errs := make(chan error, 1)
 		errs <- refreshErr
-		assert.Equal(t, refreshErr, waitForQuitOrError(t.Context(), "sidecar", errs))
+		assert.Equal(t, refreshErr, waitForQuitOrError(t.Context(), config.ContainerModeSidecar, errs))
 	})
 
 	t.Run("standalone ignores errors until cancelled", func(t *testing.T) {
@@ -834,7 +833,7 @@ func TestWaitForQuitOrError(t *testing.T) {
 		defer cancel()
 		errs := make(chan error)
 		done := make(chan error, 1)
-		go func() { done <- waitForQuitOrError(ctx, "standalone", errs) }()
+		go func() { done <- waitForQuitOrError(ctx, config.ContainerModeStandalone, errs) }()
 
 		// Unbuffered sends only complete once the loop has received them,
 		// proving it's still running after each error
@@ -935,7 +934,7 @@ func TestRunSecretsProviderWaitsForRefreshToFinish(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- RunSecretsProvider(ctx, ProviderRefreshConfig{
-			Mode:                  "sidecar",
+			Mode:                  config.ContainerModeSidecar,
 			SecretRefreshInterval: 50 * time.Millisecond,
 		}, provider, updater.fileUpdater, nil)
 	}()
