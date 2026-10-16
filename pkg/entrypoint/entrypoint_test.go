@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets"
@@ -34,8 +36,8 @@ type mockProviderFactory struct {
 	errs         []error
 }
 
-func (p mockProviderFactory) GetProvider(traceContext context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig secrets.ProviderConfig) (secrets.ProviderFunc, []error) {
-	return p.providerFunc, p.errs
+func (p mockProviderFactory) GetProvider(traceContext context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig secrets.ProviderConfig) (secrets.Provider, []error) {
+	return secrets.Provider{Provide: p.providerFunc}, p.errs
 }
 
 func getMockStatusUpdater() secrets.StatusUpdater {
@@ -457,5 +459,29 @@ func TestGetContainerMode(t *testing.T) {
 			// Assertions
 			assert.Equal(t, tc.expectedValue, result)
 		})
+	}
+}
+
+// TestCancelOnSignal verifies that SIGTERM cancels the context used to run
+// sidecar and standalone modes. The signal handler also keeps a sidecar with
+// no refresh configured from tripping Go's deadlock detector while it waits.
+func TestCancelOnSignal(t *testing.T) {
+	ctx, stop := cancelOnSignal(t.Context())
+	defer stop()
+
+	select {
+	case <-ctx.Done():
+		t.Fatal("context cancelled before any signal was sent")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	proc, err := os.FindProcess(os.Getpid())
+	assert.NoError(t, err)
+	assert.NoError(t, proc.Signal(syscall.SIGTERM))
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("context was not cancelled after SIGTERM")
 	}
 }

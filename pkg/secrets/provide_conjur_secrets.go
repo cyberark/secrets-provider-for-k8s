@@ -3,10 +3,7 @@ package secrets
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"sync/atomic"
-	"syscall"
+	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff"
@@ -20,12 +17,15 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/server"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
+	v1 "k8s.io/api/core/v1"
 )
 
 const (
-	secretProviderGracePeriod = time.Duration(10 * time.Millisecond)
-	informerDebounceDelay     = time.Duration(200 * time.Millisecond)
-	informerDebounceMaxDelay  = time.Duration(10 * time.Second)
+	// shutdownGracePeriod bounds how long shutdown waits for an in-flight refresh to
+	// finish, so a provider call blocked on retries can't hold up container termination
+	shutdownGracePeriod      = time.Duration(5 * time.Second)
+	informerDebounceDelay    = time.Duration(200 * time.Millisecond)
+	informerDebounceMaxDelay = time.Duration(10 * time.Second)
 )
 
 // CommonProviderConfig provides config that is common to all providers
@@ -51,19 +51,32 @@ type ProviderFunc func() (updated bool, err error)
 // indefinitely while providing secrets to unspecified targets.
 type RepeatableProviderFunc func() error
 
-// ProviderFactory defines a function type for creating a ProviderFunc given a
+// K8sSecretsCleaner removes keys that were deleted from a K8s Secret's
+// conjur-map. It is implemented by *k8sSecretsStorage.K8sProvider and used to
+// handle informer update events.
+type K8sSecretsCleaner interface {
+	ProvideWithCleanup(keysToRemove map[string][]string) (bool, error)
+	GetRemovedKeys(oldSecret, newSecret *v1.Secret) map[string][]string
+	MergeReAddedKeys(keysToRemoveCumulative map[string][]string, oldSecret, newSecret *v1.Secret) map[string][]string
+}
+
+// Provider is a secrets provider for a given store type.
+type Provider struct {
+	Provide ProviderFunc
+	// Cleaner is only set for K8s Secrets mode
+	Cleaner K8sSecretsCleaner
+}
+
+// ProviderFactory defines a function type for creating a Provider given a
 // RetrieveSecretsFunc and ProviderConfig.
-type ProviderFactory func(traceContent context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig ProviderConfig) (ProviderFunc, []error)
+type ProviderFactory func(traceContent context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig ProviderConfig) (Provider, []error)
 
-// K8sProviderInstance holds a reference to the K8s provider so we can dynamically manage its secrets
-var K8sProviderInstance *k8sSecretsStorage.K8sProvider
-
-// NewProviderForType returns a ProviderFunc responsible for providing secrets in a given mode.
+// NewProviderForType returns a Provider responsible for providing secrets in a given mode.
 func NewProviderForType(
 	traceContext context.Context,
 	secretsRetrieverFunc conjur.RetrieveSecretsFunc,
 	providerConfig ProviderConfig,
-) (ProviderFunc, []error) {
+) (Provider, []error) {
 	switch providerConfig.StoreType {
 	case config.K8s:
 		provider := k8sSecretsStorage.NewProvider(
@@ -72,9 +85,7 @@ func NewProviderForType(
 			providerConfig.CommonProviderConfig.SanitizeEnabled,
 			providerConfig.K8sProviderConfig,
 		)
-		// Store a reference to the K8s provider so it can be accessed by the informer handler
-		K8sProviderInstance = &provider
-		return provider.Provide, nil
+		return Provider{Provide: provider.Provide, Cleaner: &provider}, nil
 	case config.File:
 		provider, err := pushtofile.NewProvider(
 			secretsRetrieverFunc,
@@ -82,12 +93,12 @@ func NewProviderForType(
 			providerConfig.P2FProviderConfig,
 		)
 		if err != nil {
-			return nil, err
+			return Provider{}, err
 		}
 		provider.SetTraceContext(traceContext)
-		return provider.Provide, nil
+		return Provider{Provide: provider.Provide}, nil
 	default:
-		return nil, []error{fmt.Errorf(
+		return Provider{}, []error{fmt.Errorf(
 			messages.CSPFK054E,
 			providerConfig.StoreType,
 		)}
@@ -148,65 +159,54 @@ type ProviderRefreshConfig struct {
 	Mode                  string
 	RunOnce               bool // true for init/application: run once, return on errors
 	SecretRefreshInterval time.Duration
-	ProviderQuit          chan struct{}
 	InformerEvents        <-chan k8sinformer.SecretEvent
-	RetryInterval         time.Duration
-	RetryCountLimit       int
+	// K8sCleaner handles keys removed from a K8s Secret's conjur-map on informer
+	// update events. Required when InformerEvents is set.
+	K8sCleaner      K8sSecretsCleaner
+	RetryInterval   time.Duration
+	RetryCountLimit int
 }
 
-// RunSecretsProvider takes a retryable ProviderFunc, and runs it in one of four modes:
+// RunSecretsProvider takes a ProviderFunc, and runs it in one of four modes:
 //   - Run once and return (for init or application container modes)
-//   - Run once and sleep forever (for sidecar mode without periodic refresh)
-//   - Run periodically (for sidecar mode with periodic refresh)
-//   - Run on informer events (for sidecar mode with secret informer)
+//   - Run once and block until ctx is cancelled (for sidecar/standalone mode without refresh)
+//   - Run periodically (for sidecar/standalone mode with periodic refresh)
+//   - Run on informer events (for sidecar/standalone mode with secret informer)
+//
+// Periodic and informer-triggered refresh can run at the same time. When
+// running repeatedly, it returns when ctx is cancelled, or on the first refresh
+// error unless running in standalone mode.
 func RunSecretsProvider(
-	config ProviderRefreshConfig,
+	ctx context.Context,
+	cfg ProviderRefreshConfig,
 	provideSecrets ProviderFunc,
 	status StatusUpdater,
 	httpServer *server.Server,
 ) error {
-	var periodicQuit = make(chan struct{})
-	var periodicError = make(chan error)
-	var ticker *time.Ticker
-	var err error
-	var readyFailures atomic.Int32
-
 	setReady := func(err error) {
-		if httpServer == nil {
-			return
+		if httpServer != nil {
+			httpServer.SetReady(err == nil)
 		}
-
-		// Succeeded on last attempt, reset failure count and set ready
-		if err == nil {
-			readyFailures.Store(0)
-			httpServer.SetReady(true)
-			return
-		}
-
-		httpServer.SetReady(false)
 	}
 
-	// Wrap with retry logic when config specifies it; pass onRetry so readiness
+	// Wrap with retry logic when config specifies it; pass setReady so readiness
 	// is set to false on each retry (critical when retries are unlimited and the
 	// call blocks—otherwise setReady(err) would never be reached)
-	if config.RetryInterval > 0 {
-		var onRetry OnRetryFunc
-		if httpServer != nil {
-			onRetry = func(err error) { setReady(err) }
-		}
+	if cfg.RetryInterval > 0 {
 		provideSecrets = RetryableSecretProvider(
-			config.RetryInterval,
-			config.RetryCountLimit,
+			cfg.RetryInterval,
+			cfg.RetryCountLimit,
 			provideSecrets,
-			onRetry,
+			setReady,
 		)
 	}
 
-	if err = status.CopyScripts(); err != nil {
+	if err := status.CopyScripts(); err != nil {
 		return err
 	}
 
-	if _, err = provideSecrets(); err != nil && config.RunOnce {
+	_, err := provideSecrets()
+	if err != nil && cfg.RunOnce {
 		// Return immediately upon error, except when running in sidecar/standalone mode
 		// In these modes the error may fixable without a container restart
 		return err
@@ -216,89 +216,61 @@ func RunSecretsProvider(
 
 	// SetSecretsProvided only runs if initial provisioning succeeded
 	if err == nil {
-		err = status.SetSecretsProvided()
 		// In sidecar or standalone mode provider should keep running even if this fails
-		// Note: httpServer is typically nil in RunOnce mode, so setReady is a no-op above
-		if err != nil && config.RunOnce {
+		if err := status.SetSecretsProvided(); err != nil && cfg.RunOnce {
 			return err
 		}
 	}
 
-	switch {
-	case config.RunOnce:
-		// Run once and return if not in sidecar/standalone mode
+	if cfg.RunOnce {
 		return nil
-	default:
-		// In sidecar and standalone mode, we can run both informer and periodic refresh simultaneously
-		// Start informer-triggered provider if informer events channel is provided
-		if config.InformerEvents != nil {
-			informerCfg := informerConfig{
-				informerEvents: config.InformerEvents,
-				periodicQuit:   periodicQuit,
-				periodicError:  periodicError,
-				onSetReady:     setReady,
-			}
-			go informerTriggeredProvider(provideSecrets, informerCfg, status)
-		}
-
-		// Start periodic refresh if interval is set
-		if config.SecretRefreshInterval > 0 {
-			ticker = time.NewTicker(config.SecretRefreshInterval)
-			periodicCfg := periodicConfig{
-				ticker:        ticker,
-				periodicQuit:  periodicQuit,
-				periodicError: periodicError,
-				onSetReady:    setReady,
-			}
-			go periodicSecretProvider(provideSecrets, periodicCfg, status)
-		}
-		// If neither informer nor periodic refresh is configured,
-		// fall through to sleep forever
 	}
 
-	err = nil
-	// Wait here for a signal to quit providing secrets or an error
-	// from the periodicSecretProvider() or informerTriggeredProvider() function
-	if config.SecretRefreshInterval > 0 || config.InformerEvents != nil {
-		// Wait on both quit signal and error channel if goroutines are running
-		err = waitForQuitOrError(config.Mode, config.ProviderQuit, periodicError)
-
-		// Allow the background goroutines to gracefully shut down
-		// Kill the ticker if running
-		if ticker != nil {
-			ticker.Stop()
-		}
-		// Close the channel so all goroutines listening to it will receive the signal
-		close(periodicQuit)
-		// Let the goroutines exit
-		time.Sleep(secretProviderGracePeriod)
-	} else {
-		// If no goroutines are running (no periodic refresh, no informer),
-		// wait for OS termination signal to keep the sidecar container running
+	if cfg.InformerEvents == nil && cfg.SecretRefreshInterval <= 0 {
+		// Nothing to refresh, keep the container running until asked to stop
 		log.Debug(messages.CSPFK012D)
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-		defer signal.Stop(sigChan)
-		select {
-		case <-config.ProviderQuit:
-			break
-		case sig := <-sigChan:
-			log.Debug(fmt.Sprintf("Received signal %v, shutting down gracefully", sig))
-			break
-		}
+		<-ctx.Done()
+		return nil
 	}
-	return err
+
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		waitWithTimeout(&wg, shutdownGracePeriod)
+	}()
+
+	refreshErrors := make(chan error)
+	if cfg.InformerEvents != nil {
+		informerCfg := informerConfig{
+			informerEvents: cfg.InformerEvents,
+			cleaner:        cfg.K8sCleaner,
+			errors:         refreshErrors,
+			onSetReady:     setReady,
+		}
+		wg.Go(func() { informerTriggeredProvider(ctx, provideSecrets, informerCfg, status) })
+	}
+	if cfg.SecretRefreshInterval > 0 {
+		periodicCfg := periodicConfig{
+			interval:   cfg.SecretRefreshInterval,
+			errors:     refreshErrors,
+			onSetReady: setReady,
+		}
+		wg.Go(func() { periodicSecretProvider(ctx, provideSecrets, periodicCfg, status) })
+	}
+
+	return waitForQuitOrError(ctx, cfg.Mode, refreshErrors)
 }
 
-// waitForQuitOrError blocks until quit is signaled, or until a refresh error
+// waitForQuitOrError blocks until ctx is cancelled, or until a refresh error
 // is received in a mode that should stop on errors. In standalone mode errors
 // are tolerated: they may be fixable without a container restart, and stopping
 // the container could affect many workloads if it's a transient error.
 // Readiness has already been set to false by the goroutine that reported the error.
-func waitForQuitOrError(mode string, quit <-chan struct{}, errs <-chan error) error {
+func waitForQuitOrError(ctx context.Context, mode string, errs <-chan error) error {
 	for {
 		select {
-		case <-quit:
+		case <-ctx.Done():
 			return nil
 		case err := <-errs:
 			if mode != "standalone" {
@@ -308,35 +280,63 @@ func waitForQuitOrError(mode string, quit <-chan struct{}, errs <-chan error) er
 	}
 }
 
+// waitWithTimeout waits for wg, giving up after timeout.
+func waitWithTimeout(wg *sync.WaitGroup, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Warn(messages.CSPFK099E, timeout)
+	}
+}
+
+// reportError sends err to errs unless ctx is cancelled first, so a refresh
+// goroutine can't block forever once RunSecretsProvider stops listening.
+func reportError(ctx context.Context, errs chan<- error, err error) {
+	select {
+	case errs <- err:
+	case <-ctx.Done():
+	}
+}
+
 type periodicConfig struct {
-	ticker        *time.Ticker
-	periodicQuit  <-chan struct{}
-	periodicError chan<- error
-	onSetReady    func(error)
+	interval   time.Duration
+	errors     chan<- error
+	onSetReady func(error)
 }
 
 func periodicSecretProvider(
+	ctx context.Context,
 	provideSecrets ProviderFunc,
-	config periodicConfig,
+	cfg periodicConfig,
 	status StatusUpdater,
 ) {
+	ticker := time.NewTicker(cfg.interval)
+	defer ticker.Stop()
+
 	for {
 		select {
-		case <-config.periodicQuit:
+		case <-ctx.Done():
 			return
-		case <-config.ticker.C:
+		case <-ticker.C:
+			// select picks randomly between ready cases, so don't start another
+			// refresh if a tick arrived at the same time as cancellation
+			if ctx.Err() != nil {
+				return
+			}
 			updated, err := provideSecrets()
-			config.onSetReady(err)
+			cfg.onSetReady(err)
 
 			if err == nil && updated {
 				err = status.SetSecretsUpdated()
 			}
 			if err != nil {
-				select {
-				case config.periodicError <- err:
-				case <-config.periodicQuit:
-					return
-				}
+				reportError(ctx, cfg.errors, err)
 			}
 		}
 	}
@@ -344,14 +344,15 @@ func periodicSecretProvider(
 
 type informerConfig struct {
 	informerEvents <-chan k8sinformer.SecretEvent
-	periodicQuit   <-chan struct{}
-	periodicError  chan<- error
+	cleaner        K8sSecretsCleaner
+	errors         chan<- error
 	onSetReady     func(error)
 }
 
 func informerTriggeredProvider(
+	ctx context.Context,
 	provideSecrets ProviderFunc,
-	config informerConfig,
+	cfg informerConfig,
 	status StatusUpdater,
 ) {
 	var debounceTimer *time.Timer
@@ -371,22 +372,18 @@ func informerTriggeredProvider(
 		// ProvideWithCleanup is not wrapped with retry logic in the way the provideSecrets func is, so it will only
 		// attempt once if keys need removing
 		if len(keysToRemoveCumulative) > 0 {
-			updated, err = K8sProviderInstance.ProvideWithCleanup(keysToRemoveCumulative)
+			updated, err = cfg.cleaner.ProvideWithCleanup(keysToRemoveCumulative)
 			keysToRemoveCumulative = make(map[string][]string)
 		} else {
 			updated, err = provideSecrets()
 		}
-		config.onSetReady(err)
+		cfg.onSetReady(err)
 
 		if err == nil && updated {
 			err = status.SetSecretsUpdated()
 		}
 		if err != nil {
-			// Don't block forever if RunSecretsProvider has stopped listening
-			select {
-			case config.periodicError <- err:
-			case <-config.periodicQuit:
-			}
+			reportError(ctx, cfg.errors, err)
 		}
 		debounceTimer = nil
 		timerChan = nil
@@ -395,12 +392,12 @@ func informerTriggeredProvider(
 
 	for {
 		select {
-		case <-config.periodicQuit:
+		case <-ctx.Done():
 			if debounceTimer != nil {
 				debounceTimer.Stop()
 			}
 			return
-		case event := <-config.informerEvents:
+		case event := <-cfg.informerEvents:
 			log.Info(messages.CSPFK028I, event.EventType, event.Secret.Namespace, event.Secret.Name)
 			eventCount++
 			if eventCount == 1 {
@@ -408,13 +405,13 @@ func informerTriggeredProvider(
 			}
 
 			// If it is an update event, update the cumulative keys to remove
-			if event.EventType == k8sinformer.SecretEventTypeUpdate {
+			if event.EventType == k8sinformer.SecretEventTypeUpdate && cfg.cleaner != nil {
 				// Merge re-added keys: if a key was removed then re-added before the debounce
 				// fires, it should not be in the cleanup list
-				keysToRemoveCumulative = K8sProviderInstance.MergeReAddedKeys(keysToRemoveCumulative, event.OldSecret, event.Secret)
+				keysToRemoveCumulative = cfg.cleaner.MergeReAddedKeys(keysToRemoveCumulative, event.OldSecret, event.Secret)
 
 				// Accumulate keys that were removed from the conjur-map for batch cleanup
-				keysToRemove := K8sProviderInstance.GetRemovedKeys(event.OldSecret, event.Secret)
+				keysToRemove := cfg.cleaner.GetRemovedKeys(event.OldSecret, event.Secret)
 				for secretName, keys := range keysToRemove {
 					keysToRemoveCumulative[secretName] = append(keysToRemoveCumulative[secretName], keys...)
 				}

@@ -110,7 +110,7 @@ func startSecretsProviderWithDeps(
 		return
 	}
 
-	provideSecrets, secretsConfig, resolvedNamespaceAllowlist, err := secretsProvider(
+	provider, secretsConfig, resolvedNamespaceAllowlist, err := secretsProvider(
 		ctx,
 		tracer,
 		secretsBasePath,
@@ -181,30 +181,26 @@ func startSecretsProviderWithDeps(
 		}
 	}()
 
-	providerQuit := make(chan struct{})
+	runCtx := ctx
 	if !runOnce {
 		// Handle SIGTERM/SIGINT for graceful shutdown when running as sidecar or standalone
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
-		defer signal.Stop(sigChan)
-		go func() {
-			sig := <-sigChan
-			log.Info(messages.CSPFK041I, sig)
-			close(providerQuit)
-		}()
+		var stop context.CancelFunc
+		runCtx, stop = cancelOnSignal(ctx)
+		defer stop()
 	}
 
 	if err = secrets.RunSecretsProvider(
+		runCtx,
 		secrets.ProviderRefreshConfig{
 			Mode:                  containerMode,
 			RunOnce:               runOnce,
 			SecretRefreshInterval: secretsConfig.SecretsRefreshInterval,
-			ProviderQuit:          providerQuit,
 			InformerEvents:        informerEventsChan,
+			K8sCleaner:            provider.Cleaner,
 			RetryInterval:         time.Duration(secretsConfig.RetryIntervalSec) * time.Second,
 			RetryCountLimit:       secretsConfig.RetryCountLimit,
 		},
-		provideSecrets,
+		provider.Provide,
 		statusUpdaterFactory(),
 		httpServer,
 	); err != nil {
@@ -268,7 +264,7 @@ func secretsProvider(
 	templatesBasePath string,
 	secretRetriever conjur.RetrieveSecretsFunc,
 	providerFactory secrets.ProviderFactory,
-) (secrets.ProviderFunc, *secretsConfigProvider.Config, config.NamespaceAllowlistSet, error) {
+) (secrets.Provider, *secretsConfigProvider.Config, config.NamespaceAllowlistSet, error) {
 	_, span := tracer.Start(ctx, "Create single-use secrets provider")
 	defer span.End()
 
@@ -277,7 +273,7 @@ func secretsProvider(
 	if err != nil {
 		log.Error(err.Error())
 		span.RecordErrorAndSetStatus(err)
-		return nil, nil, nil, err
+		return secrets.Provider{}, nil, nil, err
 	}
 
 	// Resolve namespace allowlist for standalone mode
@@ -287,14 +283,14 @@ func secretsProvider(
 		if err != nil {
 			log.Error(err.Error())
 			span.RecordErrorAndSetStatus(err)
-			return nil, nil, nil, err
+			return secrets.Provider{}, nil, nil, err
 		}
 		if len(parsedAllowlist) > 0 {
 			namespaceAllowlist, err = k8sClient.ResolveNamespaceAllowlist(parsedAllowlist)
 			if err != nil {
 				log.Error(messages.CSPFK071E, err)
 				span.RecordErrorAndSetStatus(err)
-				return nil, nil, nil, err
+				return secrets.Provider{}, nil, nil, err
 			}
 		}
 	}
@@ -320,15 +316,33 @@ func secretsProvider(
 	span.SetAttributes(attribute.String("store_type", secretsConfig.StoreType))
 
 	// Create a secrets provider
-	provideSecrets, errs := providerFactory(ctx,
+	provider, errs := providerFactory(ctx,
 		secretRetriever, *providerConfig)
 	if err := logErrorsAndInfos(errs, nil); err != nil {
 		log.Error(messages.CSPFK053E)
 		span.RecordErrorAndSetStatus(errors.New(messages.CSPFK053E))
-		return nil, nil, nil, err
+		return secrets.Provider{}, nil, nil, err
 	}
 
-	return provideSecrets, secretsConfig, namespaceAllowlist, nil
+	return provider, secretsConfig, namespaceAllowlist, nil
+}
+
+// cancelOnSignal returns a copy of ctx that is cancelled when the process
+// receives SIGTERM or SIGINT. Call the returned CancelFunc to release resources.
+func cancelOnSignal(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		defer signal.Stop(sigChan)
+		select {
+		case sig := <-sigChan:
+			log.Info(messages.CSPFK041I, sig)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 func customEnv(key string) string {

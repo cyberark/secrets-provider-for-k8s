@@ -140,3 +140,6 @@ const CSPFK094E string = "CSPFK094E Failed to create HTTP server: %v"
 
 // Namespace allowlist
 const CSPFK095E string = "CSPFK095E Invalid namespace '%s' in allowlist: must be a valid Kubernetes namespace name (DNS-1123 label)"
+
+// Shutdown
+const CSPFK099E string = "CSPFK099E Timed out after %s waiting for secret refresh to finish during shutdown"
