@@ -111,19 +111,22 @@ func NewProviderForType(
 type OnRetryFunc func(err error)
 
 // RetryableSecretProvider returns a new ProviderFunc, which wraps the provided ProviderFunc
-// in a limitedBackOff-restricted Retry call.
+// in a limitedBackOff-restricted Retry call. Retrying stops when ctx is cancelled.
 func RetryableSecretProvider(
+	ctx context.Context,
 	retryInterval time.Duration,
 	retryCountLimit int,
 	provideSecrets ProviderFunc,
 	onRetry OnRetryFunc,
 ) ProviderFunc {
-	limitedBackOff := utils.NewLimitedBackOff(
-		retryInterval,
-		retryCountLimit,
-	)
-
 	return func() (bool, error) {
+		// Each call gets its own backoff, since periodic and informer-triggered
+		// refreshes may call this concurrently
+		limitedBackOff := utils.NewLimitedBackOff(
+			retryInterval,
+			retryCountLimit,
+		)
+
 		var updated bool
 		var retErr error
 
@@ -144,9 +147,12 @@ func RetryableSecretProvider(
 			log.Warn(fmt.Sprintf(messages.CSPFK040E, next, retries, limit, err))
 		}
 
-		err := backoff.RetryNotify(op, limitedBackOff, notify)
+		err := backoff.RetryNotify(op, backoff.WithContext(limitedBackOff, ctx), notify)
 		if err != nil {
-			log.Error(messages.CSPFK038E)
+			// Don't report exhausted retries when they stopped because of shutdown
+			if ctx.Err() == nil {
+				log.Error(messages.CSPFK038E)
+			}
 			return updated, err
 		}
 		return updated, nil
@@ -182,6 +188,9 @@ func RunSecretsProvider(
 	status StatusUpdater,
 	httpServer *server.Server,
 ) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	setReady := func(err error) {
 		if httpServer != nil {
 			httpServer.SetReady(err == nil)
@@ -193,6 +202,7 @@ func RunSecretsProvider(
 	// call blocks—otherwise setReady(err) would never be reached)
 	if cfg.RetryInterval > 0 {
 		provideSecrets = RetryableSecretProvider(
+			ctx,
 			cfg.RetryInterval,
 			cfg.RetryCountLimit,
 			provideSecrets,
@@ -210,6 +220,10 @@ func RunSecretsProvider(
 		// Return immediately upon error, except when running in sidecar/standalone mode
 		// In these modes the error may fixable without a container restart
 		return err
+	}
+	if err != nil && ctx.Err() != nil {
+		// Shutdown was requested while the initial provisioning was retrying
+		return nil
 	}
 	// Update ready status only based on core secrets provisioning result
 	setReady(err)
@@ -233,7 +247,6 @@ func RunSecretsProvider(
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
 		cancel()

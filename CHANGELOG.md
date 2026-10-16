@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   and reports not ready on `/readyz` until a later refresh succeeds.
 - Standalone mode now exits with a non-zero code when the HTTP server for the health
   and readiness probes fails to start, instead of exiting successfully.
+- Sidecar and standalone modes now stop retrying and shut down promptly on SIGTERM,
+  instead of retrying until Kubernetes force-kills the container.
+- Simultaneous informer-triggered and periodic refreshes no longer share a retry counter,
+  so each refresh gets its full retry limit.
 
 ## [1.11.1] - 2026-08-03
 

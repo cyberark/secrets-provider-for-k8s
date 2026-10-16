@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,7 +143,7 @@ func TestRetryableSecretProvider(t *testing.T) {
 			logger.InfoLogger = log.New(&logBuffer, "", 0)
 
 			retryableProvider := RetryableSecretProvider(
-				tc.interval, tc.limit, tc.provider.provide, nil,
+				t.Context(), tc.interval, tc.limit, tc.provider.provide, nil,
 			)
 
 			start := time.Now()
@@ -183,7 +184,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 		}
 
 		retryableProvider := RetryableSecretProvider(
-			10*time.Millisecond, 5, provider.provide, onRetry,
+			t.Context(), 10*time.Millisecond, 5, provider.provide, onRetry,
 		)
 
 		_, err := retryableProvider()
@@ -204,7 +205,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 		}
 
 		retryableProvider := RetryableSecretProvider(
-			10*time.Millisecond, 3, provider.provide, onRetry,
+			t.Context(), 10*time.Millisecond, 3, provider.provide, onRetry,
 		)
 
 		_, err := retryableProvider()
@@ -220,7 +221,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 		}
 
 		retryableProvider := RetryableSecretProvider(
-			10*time.Millisecond, 3, provider.provide, onRetry,
+			t.Context(), 10*time.Millisecond, 3, provider.provide, onRetry,
 		)
 
 		_, err := retryableProvider()
@@ -231,7 +232,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 	t.Run("nil onRetry does not panic", func(t *testing.T) {
 		provider := eventualProvider(2)
 		retryableProvider := RetryableSecretProvider(
-			10*time.Millisecond, 5, provider.provide, nil,
+			t.Context(), 10*time.Millisecond, 5, provider.provide, nil,
 		)
 
 		_, err := retryableProvider()
@@ -944,4 +945,82 @@ func TestRunSecretsProviderWaitsForRefreshToFinish(t *testing.T) {
 	require.NoError(t, <-done)
 	assert.Equal(t, int32(1), finished.Load(), "in-flight refresh should finish before RunSecretsProvider returns")
 	assert.Equal(t, int32(2), calls.Load(), "no refresh should start after cancellation")
+}
+
+func TestRetryableSecretProviderStopsOnCancel(t *testing.T) {
+	var errBuffer bytes.Buffer
+	origErrorLogger := logger.ErrorLogger
+	logger.ErrorLogger = log.New(&errBuffer, "", 0)
+	defer func() { logger.ErrorLogger = origErrorLogger }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	retryableProvider := RetryableSecretProvider(
+		ctx, 10*time.Millisecond, -1, badProvider().provide, nil,
+	)
+
+	time.AfterFunc(50*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := retryableProvider()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+		assert.NotContains(t, errBuffer.String(), "CSPFK038E", "cancellation is not exhausted retries")
+	case <-time.After(2 * time.Second):
+		t.Fatal("unlimited retries did not stop after cancellation")
+	}
+}
+
+func TestRetryableSecretProviderConcurrentCalls(t *testing.T) {
+	// Each call should get its own retry budget: 1 attempt + 2 retries
+	var attempts atomic.Int32
+	alwaysFails := func() (bool, error) {
+		attempts.Add(1)
+		return false, errors.New("Failed to Provide")
+	}
+	retryableProvider := RetryableSecretProvider(
+		t.Context(), 10*time.Millisecond, 2, alwaysFails, nil,
+	)
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			_, err := retryableProvider()
+			assert.Error(t, err)
+		})
+	}
+	wg.Wait()
+
+	assert.Equal(t, int32(6), attempts.Load())
+}
+
+func TestRunSecretsProviderShutdownDuringInitialRetries(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- RunSecretsProvider(ctx, ProviderRefreshConfig{
+			Mode:                  config.ContainerModeStandalone,
+			SecretRefreshInterval: time.Minute,
+			RetryInterval:         10 * time.Millisecond,
+			RetryCountLimit:       -1, // standalone default: retry forever
+		}, badProvider().provide, updater.fileUpdater, nil)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunSecretsProvider kept retrying after cancellation")
+	}
+	assert.NoFileExists(t, updater.fileUpdater.providedFile)
 }
