@@ -64,7 +64,7 @@ func TestPushToFile(t *testing.T) {
 
 				ClearBuffer(&stdout, &stderr)
 				command := []string{"cat", fmt.Sprintf("/opt/secrets/conjur/%s", f)}
-				RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+				_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 				assert.Equal(t, expectedContent[f], stdout.String())
 			}
@@ -166,7 +166,7 @@ func TestPushToFileSecretsRotation(t *testing.T) {
 
 				ClearBuffer(&stdout, &stderr)
 				command := []string{"cat", fmt.Sprintf("/opt/secrets/conjur/%s", f)}
-				RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+				_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 				assert.Equal(t, expectedContent[f], stdout.String())
 			}
@@ -185,7 +185,7 @@ func TestPushToFileSecretsRotation(t *testing.T) {
 
 				ClearBuffer(&stdout, &stderr)
 				command := []string{"cat", fmt.Sprintf("/opt/secrets/conjur/%s", f)}
-				RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+				_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 				assert.Equal(t, "", stdout.String())
 			}

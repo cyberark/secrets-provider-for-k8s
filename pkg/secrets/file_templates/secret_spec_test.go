@@ -362,4 +362,3 @@ func TestValidateSecretSpecContents(t *testing.T) {
 		tc.assert(t, err, tc.description)
 	}
 }
-

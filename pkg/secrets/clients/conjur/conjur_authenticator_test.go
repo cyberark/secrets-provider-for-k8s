@@ -40,12 +40,6 @@ func (f *failAuth) AuthenticateWithContext(ctx context.Context) error {
 }
 func (f *failAuth) GetAccessToken() access_token.AccessToken { return f.at }
 
-type failingConjurClient struct{}
-
-func (f *failingConjurClient) InternalAuthenticate() ([]byte, error) {
-	return nil, fmt.Errorf("auth fail")
-}
-
 // --- parseServiceID tests -------------------------------------------------------
 
 func TestParseServiceID_IAM(t *testing.T) {

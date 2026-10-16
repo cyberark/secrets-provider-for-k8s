@@ -57,14 +57,14 @@ type MetricsSummary struct {
 
 // LoadTestResult captures the outcome of a single load-test scenario.
 type LoadTestResult struct {
-	RunID                    string    `json:"run_id"`
-	Mode                     string    `json:"mode"` // "standalone" or "sidecar"
-	SecretsPerNS             int       `json:"secrets_per_ns"`             // K8s secrets per namespace (= unique Conjur variables)
-	K8sSecrets               int       `json:"k8s_secrets"`                // total K8s secrets across all namespaces (SecretsPerNS × Namespaces)
-	ConjurVarsPerSecret      int       `json:"conjur_vars_per_secret"`
-	RefreshIntervalS         int       `json:"refresh_interval_s"`
-	Namespaces               int       `json:"namespaces"`
-	Timestamp                time.Time `json:"timestamp"`
+	RunID               string    `json:"run_id"`
+	Mode                string    `json:"mode"`           // "standalone" or "sidecar"
+	SecretsPerNS        int       `json:"secrets_per_ns"` // K8s secrets per namespace (= unique Conjur variables)
+	K8sSecrets          int       `json:"k8s_secrets"`    // total K8s secrets across all namespaces (SecretsPerNS × Namespaces)
+	ConjurVarsPerSecret int       `json:"conjur_vars_per_secret"`
+	RefreshIntervalS    int       `json:"refresh_interval_s"`
+	Namespaces          int       `json:"namespaces"`
+	Timestamp           time.Time `json:"timestamp"`
 	// Spike / limit sizing (all-window samples).
 	PeakCPUMillicores int64 `json:"peak_cpu_millicores"`
 	PeakMemoryMiB     int64 `json:"peak_memory_mib"`
@@ -96,7 +96,7 @@ func generateLoadTestPolicy(n int) string {
 	sb.WriteString("  id: lt\n")
 	sb.WriteString("  body:\n")
 	for i := 1; i <= n; i++ {
-		sb.WriteString(fmt.Sprintf("  - !variable v%d\n", i))
+		fmt.Fprintf(&sb, "  - !variable v%d\n", i)
 	}
 	// Grant the outer data/secrets/users layer access to the lt variables.
 	// Relative path "lt/vN" resolves to data/secrets/lt/vN.
@@ -105,7 +105,7 @@ func generateLoadTestPolicy(n int) string {
 	sb.WriteString("  privileges: [read, execute]\n")
 	sb.WriteString("  resources:\n")
 	for i := 1; i <= n; i++ {
-		sb.WriteString(fmt.Sprintf("  - !variable lt/v%d\n", i))
+		fmt.Fprintf(&sb, "  - !variable lt/v%d\n", i)
 	}
 	return sb.String()
 }

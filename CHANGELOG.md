@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   instead of retrying until Kubernetes force-kills the container.
 - Simultaneous informer-triggered and periodic refreshes no longer share a retry counter,
   so each refresh gets its full retry limit.
+- Secret files are no longer moved into place when closing the temporary file fails,
+  since its content may be incomplete.
 
 ## [1.11.1] - 2026-08-03
 

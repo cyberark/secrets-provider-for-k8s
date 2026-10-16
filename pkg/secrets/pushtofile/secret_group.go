@@ -467,7 +467,7 @@ func permStrToFileMode(perms string) (*os.FileMode, error) {
 			case validChars[bit]:
 				result += bitValues[bit] * multipliers[group]
 			case '-':
-				break
+				// Permission bit not set
 			default:
 				return nil, invalidFormatErr
 			}

@@ -40,7 +40,7 @@ func getTracerConfigFromAnnotations(annotationsFilePath string) (trace.TracerPro
 	if err != nil {
 		return trace.NoopProviderType, "", err
 	}
-	var jaegerURL string = annotationsMap[envAnnotationsConversion["JAEGER_COLLECTOR_URL"]]
+	jaegerURL := annotationsMap[envAnnotationsConversion["JAEGER_COLLECTOR_URL"]]
 	if jaegerURL != "" {
 		return trace.JaegerProviderType, jaegerURL, nil
 	}
@@ -66,7 +66,8 @@ func createTracer(tracerType trace.TracerProviderType,
 			span.End()
 		}
 		if tp != nil {
-			tp.Shutdown(ctx)
+			// Best effort: there's nothing left to do if flushing traces fails on exit
+			_ = tp.Shutdown(ctx)
 		}
 		cancel()
 	}

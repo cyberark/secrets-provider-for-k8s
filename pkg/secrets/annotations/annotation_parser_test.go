@@ -38,8 +38,8 @@ func TestNewAnnotationsFromFile(t *testing.T) {
 		// Create a temporary file with sample annotations content
 		content := `conjur.org/conjur-secrets.test="- test-password: test/password\n"`
 		tmpFile, err := os.CreateTemp("", "annotations-*.txt")
-		tmpFile.WriteString(content)
-
+		require.NoError(t, err)
+		_, err = tmpFile.WriteString(content)
 		require.NoError(t, err)
 
 		ret, err := NewAnnotationsFromFile(tmpFile.Name())

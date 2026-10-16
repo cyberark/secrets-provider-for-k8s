@@ -34,7 +34,7 @@ const (
 // call count state, so that test cases don't interfere with one another.
 type mockProvider struct {
 	calledCount          int
-	callLatencyMsecs     time.Duration
+	callLatencyMsecs     int
 	injectFailure        bool
 	failOnCountN         int
 	injectInitialFailure bool
@@ -50,7 +50,7 @@ func (m *mockProvider) provide() (bool, error) {
 	case m.injectInitialFailure && (m.calledCount < m.failUntilCountN):
 		return m.targetsUpdated, errors.New("Failed to Provide")
 	case m.callLatencyMsecs > 0:
-		time.Sleep(m.callLatencyMsecs * time.Millisecond)
+		time.Sleep(time.Duration(m.callLatencyMsecs) * time.Millisecond)
 	}
 	return m.targetsUpdated, nil
 }
@@ -83,7 +83,7 @@ func eventualProviderTargetsUpdated(failUntilCountN int) *mockProvider {
 	}
 }
 
-func slowProvider(latencyMsecs time.Duration) *mockProvider {
+func slowProvider(latencyMsecs int) *mockProvider {
 	return &mockProvider{callLatencyMsecs: latencyMsecs}
 }
 func goodAtFirstThenBadProvider(failOnCountN int) *mockProvider {
@@ -155,7 +155,7 @@ func TestRetryableSecretProvider(t *testing.T) {
 			case "count":
 				assert.NotNil(t, err)
 				assert.Contains(t, logMessages,
-					fmt.Sprintf("CSPFK040E Retrying"))
+					"CSPFK040E Retrying")
 				assert.Contains(t, logMessages,
 					fmt.Sprintf("(attempt %d of %d)", tc.limit, tc.limit))
 			case "interval":
@@ -519,8 +519,8 @@ func TestRunSecretsProviderSidecarBlocksUntilCancelled(t *testing.T) {
 
 	// Give it time to complete initial provision, then verify it's still running
 	select {
-	case <-done:
-		t.Fatal("RunSecretsProvider exited unexpectedly - should block until cancelled")
+	case err := <-done:
+		t.Fatalf("RunSecretsProvider exited unexpectedly - should block until cancelled: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 

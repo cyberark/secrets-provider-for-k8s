@@ -182,7 +182,7 @@ func FillHelmChartNoOverrideDefaults(client klient.Client, id string, optReplace
 	chartName := fmt.Sprintf("%stake-default-test-values-%s.yaml", id, uniqueTestID)
 	chartPath := filepath.Join("..", "helm", "secrets-provider", "ci", chartName)
 
-	templateName := fmt.Sprintf("take-default-test-values-template.yaml")
+	templateName := "take-default-test-values-template.yaml"
 	templatePath := filepath.Join("..", "helm", "secrets-provider", "ci", templateName)
 
 	templateContent, err := os.ReadFile(templatePath)
@@ -227,7 +227,7 @@ func FillHelmChartTestImage(client klient.Client, id string, optReplacements map
 	chartName := fmt.Sprintf("%stake-image-values-%s.yaml", id, uniqueTestID)
 	chartPath := filepath.Join("..", "helm", "secrets-provider", "ci", chartName)
 
-	templateName := fmt.Sprintf("take-image-values-template.yaml")
+	templateName := "take-image-values-template.yaml"
 	templatePath := filepath.Join("..", "helm", "secrets-provider", "ci", templateName)
 
 	templateContent, err := os.ReadFile(templatePath)

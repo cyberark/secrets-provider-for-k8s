@@ -40,7 +40,7 @@ var standardTemplateTestCases = []pushToWriterTestCase{
 		template:    standardTemplates["json"].template,
 		secrets: []*filetemplates.Secret{
 			{Alias: "alias 1", Value: "secret value 1"},
-			{"alias 2", "secret value 2"},
+			{Alias: "alias 2", Value: "secret value 2"},
 		},
 		assert: assertGoodOutput(`{"alias 1":"secret value 1","alias 2":"secret value 2"}`),
 	},
@@ -49,7 +49,7 @@ var standardTemplateTestCases = []pushToWriterTestCase{
 		template:    standardTemplates["yaml"].template,
 		secrets: []*filetemplates.Secret{
 			{Alias: "alias 1", Value: "secret value 1"},
-			{"alias 2", "secret value 2"},
+			{Alias: "alias 2", Value: "secret value 2"},
 		},
 		assert: assertGoodOutput(`"alias 1": "secret value 1"
 "alias 2": "secret value 2"`),
@@ -59,7 +59,7 @@ var standardTemplateTestCases = []pushToWriterTestCase{
 		template:    standardTemplates["dotenv"].template,
 		secrets: []*filetemplates.Secret{
 			{Alias: "alias1", Value: "secret value 1"},
-			{"alias2", "secret value 2"},
+			{Alias: "alias2", Value: "secret value 2"},
 		},
 		assert: assertGoodOutput(`alias1="secret value 1"
 alias2="secret value 2"`),
@@ -69,7 +69,7 @@ alias2="secret value 2"`),
 		template:    standardTemplates["properties"].template,
 		secrets: []*filetemplates.Secret{
 			{Alias: "alias.1", Value: "secret value 1"},
-			{"alias2", "secret value 2"},
+			{Alias: "alias2", Value: "secret value 2"},
 		},
 		assert: assertGoodOutput(`alias.1="secret value 1"
 alias2="secret value 2"`),
@@ -79,7 +79,7 @@ alias2="secret value 2"`),
 		template:    standardTemplates["bash"].template,
 		secrets: []*filetemplates.Secret{
 			{Alias: "alias1", Value: "secret value 1"},
-			{"alias2", "secret value 2"},
+			{Alias: "alias2", Value: "secret value 2"},
 		},
 		assert: assertGoodOutput(`export alias1="secret value 1"
 export alias2="secret value 2"`),

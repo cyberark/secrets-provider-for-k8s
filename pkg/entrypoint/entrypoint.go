@@ -18,7 +18,6 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/clients/conjur"
 	k8sClient "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/clients/k8s"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
-	secretsConfigProvider "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
 	k8sinformer "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_informer"
 	k8sSecretsStorage "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
@@ -222,7 +221,7 @@ func processAnnotations(ctx context.Context, tracer trace.Tracer, annotationsFil
 			return err
 		}
 
-		errLogs, infoLogs := secretsConfigProvider.ValidateAnnotations(annotationsMap)
+		errLogs, infoLogs := config.ValidateAnnotations(annotationsMap)
 		if err := logErrorsAndInfos(errLogs, infoLogs); err != nil {
 			log.Error(messages.CSPFK049E)
 			span.RecordErrorAndSetStatus(errors.New(messages.CSPFK049E))
@@ -263,7 +262,7 @@ func secretsProvider(
 	templatesBasePath string,
 	secretRetriever conjur.RetrieveSecretsFunc,
 	providerFactory secrets.ProviderFactory,
-) (secrets.Provider, *secretsConfigProvider.Config, config.NamespaceAllowlistSet, error) {
+) (secrets.Provider, *config.Config, config.NamespaceAllowlistSet, error) {
 	_, span := tracer.Start(ctx, "Create single-use secrets provider")
 	defer span.End()
 
@@ -362,16 +361,16 @@ func customEnv(key string) string {
 	return os.Getenv(key)
 }
 
-func setupSecretsConfig() (*secretsConfigProvider.Config, error) {
-	secretsProviderSettings := secretsConfigProvider.GatherSecretsProviderSettings(annotationsMap)
+func setupSecretsConfig() (*config.Config, error) {
+	secretsProviderSettings := config.GatherSecretsProviderSettings(annotationsMap)
 
-	errLogs, infoLogs := secretsConfigProvider.ValidateSecretsProviderSettings(secretsProviderSettings)
+	errLogs, infoLogs := config.ValidateSecretsProviderSettings(secretsProviderSettings)
 	if err := logErrorsAndInfos(errLogs, infoLogs); err != nil {
 		log.Error(messages.CSPFK015E)
 		return nil, err
 	}
 
-	return secretsConfigProvider.NewConfig(secretsProviderSettings), nil
+	return config.NewConfig(secretsProviderSettings), nil
 }
 
 func logErrorsAndInfos(errLogs []error, infoLogs []error) error {

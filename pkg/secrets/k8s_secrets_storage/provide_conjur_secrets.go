@@ -229,7 +229,7 @@ func (p *K8sProvider) ProvideWithCleanup(keysToRemove map[string][]string) (bool
 			updated = true
 			rmErr := p.removeDeletedSecrets(tr)
 			if rmErr != nil {
-				p.log.recordedError(messages.CSPFK063E)
+				_ = p.log.recordedError(messages.CSPFK063E)
 				// Don't return here - continue processing
 			}
 		}
@@ -919,7 +919,7 @@ func removeKeys(keys, keysToRemove []string) []string {
 // If a secret has a 'base64' content type, the resulting secret value will be decoded.
 // This method allows partial success - groups that can be successfully processed will be updated even if other groups fail
 func (p *K8sProvider) populateGroupTemplateSecretData(conjurSecrets map[string][]byte,
-	newSecretsDataMap map[string]map[string][]byte) error {
+	newSecretsDataMap map[string]map[string][]byte) {
 
 	for secretKey, secretGroups := range p.secretsGroups {
 		secretsByGroup := map[string][]*filetemplates.Secret{}
@@ -981,7 +981,6 @@ func (p *K8sProvider) populateGroupTemplateSecretData(conjurSecrets map[string][
 			newSecretsDataMap[secretKey][groupName] = fileContent.Bytes()
 		}
 	}
-	return nil
 }
 
 func normalizeK8sSecretName(name string) string {

@@ -149,7 +149,7 @@ func (a *K8sAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
 	}
 	result := make([]byte, len(tokenData))
 	copy(result, tokenData)
-	defer authn.GetAccessToken().Delete()
+	defer func() { _ = authn.GetAccessToken().Delete() }()
 	for i := range tokenData {
 		tokenData[i] = 0
 	}
@@ -185,7 +185,7 @@ func (a *JwtAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
 
 	result := make([]byte, len(tokenData))
 	copy(result, tokenData)
-	defer authn.GetAccessToken().Delete()
+	defer func() { _ = authn.GetAccessToken().Delete() }()
 	for i := range tokenData {
 		tokenData[i] = 0
 	}

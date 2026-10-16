@@ -814,7 +814,7 @@ func WaitForFileDeleted(client klient.Client, labelSelector string, container st
 		case <-ticker.C:
 			var stdout, stderr bytes.Buffer
 			command := []string{"cat", filePath}
-			RunCommandInSecretsProviderPod(client, labelSelector, container, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(client, labelSelector, container, command, &stdout, &stderr)
 			if stdout.String() == "" {
 				return nil
 			}

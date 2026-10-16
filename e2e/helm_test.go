@@ -115,13 +115,13 @@ func TestMultipleHelmJobsMultipleSecret(t *testing.T) {
 			// verify secret values in test app pods
 			var stdout, stderr bytes.Buffer
 			command := []string{"printenv", "|", "grep", "TEST_SECRET"}
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 			assert.Contains(t, stdout.String(), "supersecret")
 
 			ClearBuffer(&stdout, &stderr)
 
 			command = []string{"printenv", "|", "grep", "another-TEST_SECRET"}
-			RunCommandInSecretsProviderPod(cfg.Client(), "app=another-test-env", "another-test-app", command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), "app=another-test-env", "another-test-app", command, &stdout, &stderr)
 			assert.Contains(t, stdout.String(), "another-some-secret-value")
 
 			return ctx
@@ -210,7 +210,7 @@ func TestMultipleHelmJobsSameSecret(t *testing.T) {
 			// verify secret value in test app pod
 			var stdout, stderr bytes.Buffer
 			command := []string{"printenv", "|", "grep", "TEST_SECRET"}
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 			assert.Contains(t, stdout.String(), "supersecret")
 
 			return ctx
@@ -277,7 +277,7 @@ func TestMultipleHelmJobsSameServiceAccount(t *testing.T) {
 
 			// verify secret value in test app pod
 			command := []string{"printenv", "|", "grep", "TEST_SECRET"}
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 			assert.Contains(t, stdout.String(), "supersecret")
 
 			return ctx

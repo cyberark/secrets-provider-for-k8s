@@ -1425,11 +1425,11 @@ func TestSecretsContentChanges(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, mocks.logger.DebugWasLogged("CSPFK016D"))
 	// verify the same secret still exists
-	assertSecretsUpdated(
+	assertSecretsUpdatedExpecting(false,
 		expectedK8sSecrets{
 			"k8s-secret1": {"secret1": "secret-value1"},
 		},
-		expectedMissingValues{}, false)(t, mocks, true, err, desc)
+		expectedMissingValues{}, false)(t, mocks, update, err, desc)
 
 	// Change the k8s secret and verify a new secret is written
 	desc = "Verify new secrets are written when there are changes to the Conjur secret"
@@ -1441,7 +1441,8 @@ func TestSecretsContentChanges(t *testing.T) {
 	}
 	denyK8sUpdate = false
 	mocks.setPermissions(denyConjurRetrieve, denyK8sRetrieve, denyK8sUpdate)
-	mocks.kubeClient.UpdateSecret("mock namespace", "k8s-secret1", secrets, newMap)
+	err = mocks.kubeClient.UpdateSecret("mock namespace", "k8s-secret1", secrets, newMap)
+	require.NoError(t, err)
 	update, err = provider.Provide()
 	assert.NoError(t, err)
 	assertSecretsUpdated(
@@ -1454,7 +1455,8 @@ func TestSecretsContentChanges(t *testing.T) {
 	// call again with no changes
 	desc = "Verify again secrets are not updated when there are no changes"
 	update, err = provider.Provide()
-	assert.NoError(t, err)
+	assert.NoError(t, err, desc)
+	assert.False(t, update, desc)
 	assert.True(t, mocks.logger.DebugWasLogged("CSPFK016D"))
 
 	// verify a new k8s secret is written when the Conjur secret changes
@@ -2322,8 +2324,7 @@ func TestCreateGroupTemplateSecretData(t *testing.T) {
 				}
 			}
 
-			err := provider.populateGroupTemplateSecretData(tc.conjurSecrets, newSecretsDataMap)
-			assert.NoError(t, err)
+			provider.populateGroupTemplateSecretData(tc.conjurSecrets, newSecretsDataMap)
 
 			// Verify results
 			assert.Equal(t, len(tc.expectedResult), len(newSecretsDataMap), "result map should have expected number of secrets")

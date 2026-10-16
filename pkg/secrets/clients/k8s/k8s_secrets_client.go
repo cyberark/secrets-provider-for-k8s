@@ -47,9 +47,6 @@ func UpdateK8sSecret(namespace string, secretName string, originalK8sSecret *v1.
 
 	log.Info(messages.CSPFK006I, secretName, namespace)
 	_, err := kubeClient.CoreV1().Secrets(namespace).Update(context.Background(), originalK8sSecret, metav1.UpdateOptions{})
-	// Clear secret from memory
-	stringDataEntriesMap = nil
-	originalK8sSecret = nil
 	if err != nil {
 		// Error messages returned from K8s should be printed only in debug mode
 		log.Debug(messages.CSPFK005D, err.Error())
