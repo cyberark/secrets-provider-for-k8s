@@ -17,6 +17,7 @@ type fileProvider struct {
 	secretGroups        []*SecretGroup
 	traceContext        context.Context
 	sanitizeEnabled     bool
+	checksums           checksumCache
 }
 
 type fileProviderDepFuncs struct {
@@ -50,6 +51,7 @@ func NewProvider(
 		secretGroups:        secretGroups,
 		traceContext:        nil,
 		sanitizeEnabled:     sanitizeEnabled,
+		checksums:           checksumCache{},
 	}, nil
 }
 
@@ -62,7 +64,7 @@ func (p fileProvider) Provide() (bool, error) {
 		fileProviderDepFuncs{
 			retrieveSecretsFunc: p.retrieveSecretsFunc,
 			depOpenWriteCloser:  openFileAsWriteCloser,
-			depPushToWriter:     pushToWriter,
+			depPushToWriter:     p.checksums.pushToWriter,
 		},
 	)
 }
