@@ -317,6 +317,14 @@ pipeline {
           }
         }
 
+        stage('Lint') {
+          steps {
+            script {
+              INFRAPOOL_EXECUTORV2_AGENT_0.agentSh './bin/lint'
+            }
+          }
+        }
+
         stage('Run Unit Tests') {
           steps {
             script {

@@ -1,0 +1,39 @@
+version: "2"
+
+run:
+  # Also lint the E2E tests
+  build-tags:
+    - e2e
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  settings:
+    staticcheck:
+      checks:
+        - all
+        # Error and log messages are customer-visible and use the CSPFKxxxx
+        # message IDs, so their capitalization and punctuation are kept as is
+        - -ST1005
+        # Explicit selectors through embedded structs are clearer when a struct
+        # embeds several configs, e.g. ProviderConfig
+        - -QF1008
+        # Defaults also disabled by staticcheck itself
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+  exclusions:
+    presets:
+      # Unchecked errors from Close, os.Remove, os.Setenv, fmt.Print* and similar
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
