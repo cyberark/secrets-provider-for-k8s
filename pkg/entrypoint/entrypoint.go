@@ -61,7 +61,7 @@ func StartSecretsProvider() {
 		conjur.NewSecretRetriever,
 		conjur.NewAuthenticator,
 		secrets.NewProviderForType,
-		secrets.NewStatusUpdater,
+		secrets.NewStatusUpdater(),
 	)
 	os.Exit(exitCode)
 }
@@ -73,7 +73,7 @@ func startSecretsProviderWithDeps(
 	retrieverFactory conjur.RetrieverFactory,
 	authenticatorFactory conjur.AuthenticatorFactory,
 	providerFactory secrets.ProviderFactory,
-	statusUpdaterFactory secrets.StatusUpdaterFactory,
+	statusUpdater secrets.StatusUpdater,
 ) (exitCode int) {
 	exitCode = 0
 
@@ -192,20 +192,21 @@ func startSecretsProviderWithDeps(
 		defer stop()
 	}
 
-	if err = secrets.RunSecretsProvider(
-		runCtx,
-		secrets.ProviderRefreshConfig{
-			Mode:                  containerMode,
-			SecretRefreshInterval: secretsConfig.SecretsRefreshInterval,
-			InformerEvents:        informerEventsChan,
-			K8sCleaner:            provider.Cleaner,
-			RetryInterval:         time.Duration(secretsConfig.RetryIntervalSec) * time.Second,
-			RetryCountLimit:       secretsConfig.RetryCountLimit,
-		},
-		provider.Provide,
-		statusUpdaterFactory(),
-		httpServer,
-	); err != nil {
+	runner := &secrets.Runner{
+		Provider: provider,
+		Status:   statusUpdater,
+		Events:   informerEventsChan,
+	}
+	// Only set when it exists: a nil *server.Server in the interface wouldn't be nil
+	if httpServer != nil {
+		runner.Readiness = httpServer
+	}
+	if err = runner.Run(runCtx, secrets.ProviderRefreshConfig{
+		Mode:                  containerMode,
+		SecretRefreshInterval: secretsConfig.SecretsRefreshInterval,
+		RetryInterval:         time.Duration(secretsConfig.RetryIntervalSec) * time.Second,
+		RetryCountLimit:       secretsConfig.RetryCountLimit,
+	}); err != nil {
 		logError(err.Error())
 	}
 	return

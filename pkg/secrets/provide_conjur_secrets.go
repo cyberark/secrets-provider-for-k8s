@@ -15,7 +15,6 @@ import (
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8sinformer"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8ssecretsstorage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/server"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
 	v1 "k8s.io/api/core/v1"
 )
@@ -157,15 +156,29 @@ func RetryableSecretProvider(
 type ProviderRefreshConfig struct {
 	Mode                  config.ContainerMode
 	SecretRefreshInterval time.Duration
-	InformerEvents        <-chan k8sinformer.SecretEvent
-	// K8sCleaner handles keys removed from a K8s Secret's conjur-map on informer
-	// update events. Required when InformerEvents is set.
-	K8sCleaner      K8sSecretsCleaner
-	RetryInterval   time.Duration
-	RetryCountLimit int
+	RetryInterval         time.Duration
+	RetryCountLimit       int
 }
 
-// RunSecretsProvider takes a ProviderFunc, and runs it in one of four modes:
+// ReadinessReporter reports whether the latest secrets provisioning succeeded,
+// e.g. through the standalone mode readiness probe.
+type ReadinessReporter interface {
+	SetReady(ready bool)
+}
+
+// Runner holds the dependencies for running a secrets provider.
+type Runner struct {
+	// Provider provides the secrets. Its Cleaner is used for informer events.
+	Provider Provider
+	Status   StatusUpdater
+	// Readiness is optional; leave it nil when there's nothing to report to.
+	Readiness ReadinessReporter
+	// Events triggers a refresh on K8s Secret changes. It's optional, and only
+	// set for K8s Secrets mode, where Provider has a Cleaner.
+	Events <-chan k8sinformer.SecretEvent
+}
+
+// Run runs the provider in one of four modes:
 //   - Run once and return (for init or application container modes)
 //   - Run once and block until ctx is cancelled (for sidecar/standalone mode without refresh)
 //   - Run periodically (for sidecar/standalone mode with periodic refresh)
@@ -174,19 +187,15 @@ type ProviderRefreshConfig struct {
 // Periodic and informer-triggered refresh can run at the same time. When
 // running repeatedly, it returns when ctx is cancelled, or on the first refresh
 // error unless running in standalone mode.
-func RunSecretsProvider(
-	ctx context.Context,
-	cfg ProviderRefreshConfig,
-	provideSecrets ProviderFunc,
-	status StatusUpdater,
-	httpServer *server.Server,
-) error {
+func (r *Runner) Run(ctx context.Context, cfg ProviderRefreshConfig) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	provideSecrets := r.Provider.Provide
+	status := r.Status
 	setReady := func(err error) {
-		if httpServer != nil {
-			httpServer.SetReady(err == nil)
+		if r.Readiness != nil {
+			r.Readiness.SetReady(err == nil)
 		}
 	}
 
@@ -232,7 +241,7 @@ func RunSecretsProvider(
 		return nil
 	}
 
-	if cfg.InformerEvents == nil && cfg.SecretRefreshInterval <= 0 {
+	if r.Events == nil && cfg.SecretRefreshInterval <= 0 {
 		// Nothing to refresh, keep the container running until asked to stop
 		log.Debug(messages.CSPFK012D)
 		<-ctx.Done()
@@ -246,10 +255,10 @@ func RunSecretsProvider(
 	}()
 
 	refreshErrors := make(chan error)
-	if cfg.InformerEvents != nil {
+	if r.Events != nil {
 		informerCfg := informerConfig{
-			informerEvents: cfg.InformerEvents,
-			cleaner:        cfg.K8sCleaner,
+			informerEvents: r.Events,
+			cleaner:        r.Provider.Cleaner,
 			errors:         refreshErrors,
 			onSetReady:     setReady,
 		}
@@ -301,7 +310,7 @@ func waitWithTimeout(wg *sync.WaitGroup, timeout time.Duration) {
 }
 
 // reportError sends err to errs unless ctx is cancelled first, so a refresh
-// goroutine can't block forever once RunSecretsProvider stops listening.
+// goroutine can't block forever once Runner.Run stops listening.
 func reportError(ctx context.Context, errs chan<- error, err error) {
 	select {
 	case errs <- err:

@@ -40,10 +40,6 @@ func (p mockProviderFactory) GetProvider(secretsRetrieverFunc conjur.RetrieveSec
 	return secrets.Provider{Provide: p.providerFunc}, p.errs
 }
 
-func getMockStatusUpdater() secrets.StatusUpdater {
-	return mockStatusUpdater{}
-}
-
 type mockStatusUpdater struct{}
 
 func (s mockStatusUpdater) SetSecretsProvided() error {
@@ -314,7 +310,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				retrieverFactory,
 				fakeAuthFactory,
 				tc.providerFactory.GetProvider,
-				getMockStatusUpdater,
+				mockStatusUpdater{},
 			)
 
 			tc.assertions(t, exitCode, buf.String())

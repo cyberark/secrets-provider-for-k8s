@@ -55,10 +55,6 @@ var stdOSFuncs = osFuncs{
 	mkdirAll: os.MkdirAll,
 }
 
-// StatusUpdaterFactory defines a function type for creating a StatusUpdater
-// implementation.
-type StatusUpdaterFactory func() StatusUpdater
-
 // NewStatusUpdater returns a new instance of the default StatusUpdater.
 func NewStatusUpdater() StatusUpdater {
 	return fileUpdater{

@@ -240,7 +240,17 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 	})
 }
 
-func TestRunSecretsProvider(t *testing.T) {
+// newTestRunner returns a Runner for provide and status that reports readiness
+// to httpServer, unless it's nil.
+func newTestRunner(provide ProviderFunc, status StatusUpdater, httpServer *server.Server) *Runner {
+	runner := &Runner{Provider: Provider{Provide: provide}, Status: status}
+	if httpServer != nil {
+		runner.Readiness = httpServer
+	}
+	return runner
+}
+
+func TestRunnerRun(t *testing.T) {
 	testCases := []struct {
 		description    string
 		mode           config.ContainerMode
@@ -453,7 +463,7 @@ func TestRunSecretsProvider(t *testing.T) {
 			// Run the secrets provider
 			testError := make(chan error)
 			go func() {
-				err := RunSecretsProvider(ctx, refreshConfig, tc.provider.provide, fileUpdater, httpServer)
+				err := newTestRunner(tc.provider.provide, fileUpdater, httpServer).Run(ctx, refreshConfig)
 				testError <- err
 			}()
 			select {
@@ -494,10 +504,10 @@ func TestRunSecretsProvider(t *testing.T) {
 	}
 }
 
-// TestRunSecretsProviderSidecarBlocksUntilCancelled tests sidecar mode with no
+// TestRunnerRunSidecarBlocksUntilCancelled tests sidecar mode with no
 // periodic refresh and no informer. The container must keep running until the
 // context is cancelled (the entrypoint cancels it on SIGTERM/SIGINT).
-func TestRunSecretsProviderSidecarBlocksUntilCancelled(t *testing.T) {
+func TestRunnerRunSidecarBlocksUntilCancelled(t *testing.T) {
 	provider := goodProvider()
 	updater, err := newTestStatusUpdater(injectErrs{})
 	require.NoError(t, err)
@@ -507,20 +517,19 @@ func TestRunSecretsProviderSidecarBlocksUntilCancelled(t *testing.T) {
 	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
 		Mode:                  config.ContainerModeSidecar,
-		SecretRefreshInterval: time.Duration(0), // No periodic refresh
-		InformerEvents:        nil,              // No informer
+		SecretRefreshInterval: time.Duration(0), // No periodic refresh, and no informer events
 	}
 
 	// Run the secrets provider in a goroutine
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(ctx, refreshConfig, provider.provide, updater.fileUpdater, nil)
+		done <- newTestRunner(provider.provide, updater.fileUpdater, nil).Run(ctx, refreshConfig)
 	}()
 
 	// Give it time to complete initial provision, then verify it's still running
 	select {
 	case err := <-done:
-		t.Fatalf("RunSecretsProvider exited unexpectedly - should block until cancelled: %v", err)
+		t.Fatalf("Run exited unexpectedly - should block until cancelled: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 
@@ -529,7 +538,7 @@ func TestRunSecretsProviderSidecarBlocksUntilCancelled(t *testing.T) {
 	case err := <-done:
 		assert.NoError(t, err, "Should shut down gracefully without error")
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunSecretsProvider did not return after cancellation")
+		t.Fatal("Run did not return after cancellation")
 	}
 
 	// Verify initial provision completed (checked after shutdown to avoid a data race)
@@ -537,7 +546,7 @@ func TestRunSecretsProviderSidecarBlocksUntilCancelled(t *testing.T) {
 	assert.FileExists(t, updater.fileUpdater.providedFile)
 }
 
-func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
+func TestRunnerRunStandaloneHealthEndpoints(t *testing.T) {
 	provider := goodProvider()
 	updater, err := newTestStatusUpdater(injectErrs{})
 	require.NoError(t, err)
@@ -564,7 +573,7 @@ func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(ctx, refreshConfig, provider.provide, updater.fileUpdater, httpServer)
+		done <- newTestRunner(provider.provide, updater.fileUpdater, httpServer).Run(ctx, refreshConfig)
 	}()
 
 	baseURL := "http://" + serverAddress
@@ -593,11 +602,11 @@ func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
 	case runErr := <-done:
 		assert.NoError(t, runErr)
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunSecretsProvider did not stop within timeout")
+		t.Fatal("Run did not stop within timeout")
 	}
 }
 
-func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *testing.T) {
+func TestRunnerRunStandaloneReadinessRecoversAfterInitialFailure(t *testing.T) {
 	providerCallCount := 0
 	provider := func(context.Context) (bool, error) {
 		providerCallCount++
@@ -629,7 +638,7 @@ func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *tes
 
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(ctx, refreshConfig, provider, updater.fileUpdater, httpServer)
+		done <- newTestRunner(provider, updater.fileUpdater, httpServer).Run(ctx, refreshConfig)
 	}()
 
 	baseURL := "http://" + httpServer.Address()
@@ -666,7 +675,7 @@ func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *tes
 	case runErr := <-done:
 		assert.NoError(t, runErr)
 	case <-time.After(3 * time.Second):
-		t.Fatal("RunSecretsProvider did not stop within timeout")
+		t.Fatal("Run did not stop within timeout")
 	}
 }
 
@@ -912,7 +921,7 @@ func TestInformerTriggeredProviderCleansUpRemovedKeys(t *testing.T) {
 	assert.Equal(t, 0, mockProv.count(), "Provider should not be called when cleanup handles the update")
 }
 
-func TestRunSecretsProviderWaitsForRefreshToFinish(t *testing.T) {
+func TestRunnerRunWaitsForRefreshToFinish(t *testing.T) {
 	updater, err := newTestStatusUpdater(injectErrs{})
 	require.NoError(t, err)
 	defer updater.cleanup()
@@ -934,16 +943,16 @@ func TestRunSecretsProviderWaitsForRefreshToFinish(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(ctx, ProviderRefreshConfig{
+		done <- newTestRunner(provider, updater.fileUpdater, nil).Run(ctx, ProviderRefreshConfig{
 			Mode:                  config.ContainerModeSidecar,
 			SecretRefreshInterval: 50 * time.Millisecond,
-		}, provider, updater.fileUpdater, nil)
+		})
 	}()
 
 	<-refreshStarted
 	cancel()
 	require.NoError(t, <-done)
-	assert.Equal(t, int32(1), finished.Load(), "in-flight refresh should finish before RunSecretsProvider returns")
+	assert.Equal(t, int32(1), finished.Load(), "in-flight refresh should finish before Run returns")
 	assert.Equal(t, int32(2), calls.Load(), "no refresh should start after cancellation")
 }
 
@@ -997,7 +1006,7 @@ func TestRetryableSecretProviderConcurrentCalls(t *testing.T) {
 	assert.Equal(t, int32(6), attempts.Load())
 }
 
-func TestRunSecretsProviderShutdownDuringInitialRetries(t *testing.T) {
+func TestRunnerRunShutdownDuringInitialRetries(t *testing.T) {
 	updater, err := newTestStatusUpdater(injectErrs{})
 	require.NoError(t, err)
 	defer updater.cleanup()
@@ -1005,12 +1014,12 @@ func TestRunSecretsProviderShutdownDuringInitialRetries(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(ctx, ProviderRefreshConfig{
+		done <- newTestRunner(badProvider().provide, updater.fileUpdater, nil).Run(ctx, ProviderRefreshConfig{
 			Mode:                  config.ContainerModeStandalone,
 			SecretRefreshInterval: time.Minute,
 			RetryInterval:         10 * time.Millisecond,
 			RetryCountLimit:       -1, // standalone default: retry forever
-		}, badProvider().provide, updater.fileUpdater, nil)
+		})
 	}()
 
 	time.Sleep(50 * time.Millisecond)
@@ -1020,7 +1029,43 @@ func TestRunSecretsProviderShutdownDuringInitialRetries(t *testing.T) {
 	case err := <-done:
 		assert.NoError(t, err)
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunSecretsProvider kept retrying after cancellation")
+		t.Fatal("Run kept retrying after cancellation")
 	}
 	assert.NoFileExists(t, updater.fileUpdater.providedFile)
+}
+
+func TestRunnerRunUsesProviderCleanerForInformerEvents(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	cleaner := &mockK8sSecretsCleaner{
+		removedKeys:  map[string][]string{"test-namespace/secret": {"removed-key"}},
+		cleanupCalls: make(chan map[string][]string, 1),
+	}
+	events := make(chan k8sinformer.SecretEvent, 1)
+	runner := &Runner{
+		Provider: Provider{Provide: goodProvider().provide, Cleaner: cleaner},
+		Status:   updater.fileUpdater,
+		Events:   events,
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, ProviderRefreshConfig{Mode: config.ContainerModeSidecar})
+	}()
+
+	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "test-namespace"}}
+	events <- k8sinformer.SecretEvent{Secret: secret, OldSecret: secret, EventType: k8sinformer.SecretEventTypeUpdate}
+
+	select {
+	case keys := <-cleaner.cleanupCalls:
+		assert.Equal(t, cleaner.removedKeys, keys)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Provider.Cleaner was not used for an informer update event")
+	}
+
+	cancel()
+	assert.NoError(t, <-done)
 }
