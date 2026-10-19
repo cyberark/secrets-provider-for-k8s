@@ -76,6 +76,7 @@
         "probes": {
           "type": "object",
           "properties": {
+            "type": { "type": "string", "enum": ["httpGet", "exec"] },
             "port": { "type": "number" },
             "portName": { "type": "string", "minLength": 1 },
             "livenessPath": { "type": "string" },

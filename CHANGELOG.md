@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Standalone mode reports unhealthy on `/healthz` when a single provisioning attempt
   runs for more than 10 minutes, or 10 times `CONJUR_HTTP_TIMEOUT` if that's longer,
   so a stuck process gets restarted. Provisioning failures still only affect `/readyz`.
+- Standalone mode images include `/conjur/status/check-alive.sh` and
+  `/conjur/status/check-ready.sh` for exec probes, for clusters where the kubelet
+  can't reach the Pod's probe port. The Helm chart uses them when
+  `standalone.probes.type` is `exec`; `httpGet` remains the default.
 
 ### Changed
 - Charts and manifests updated to mount /tmp as needed for authn-k8s

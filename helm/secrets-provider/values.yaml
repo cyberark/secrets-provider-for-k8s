@@ -16,6 +16,12 @@ standalone:
   removeDeletedSecretsEnabled: true
   # Probe configuration for the standalone deployment.
   probes:
+    # Probe type: "httpGet" (default, recommended) or "exec".
+    # "exec" is a fallback for clusters where the kubelet can't reach the Pod's probe
+    # port, or where policy only allows exec probes. It runs /conjur/status/check-alive.sh
+    # and /conjur/status/check-ready.sh, which query the same endpoints over loopback.
+    # livenessPath and readinessPath only apply to "httpGet".
+    type: httpGet
     port: 8080
     portName: probes
     livenessPath: /healthz

@@ -112,7 +112,7 @@ To let Kubernetes reach the probe endpoints from outside the container process,
 set `SERVER_ADDRESS` (or annotation `conjur.org/server-address`) to a bindable
 address such as `:8080` or `0.0.0.0:8080`.
 
-> Avoid `127.0.0.1:8080` for Kubernetes probes, because kubelet probes the Pod
+> Avoid `127.0.0.1:8080` for `httpGet` probes, because kubelet probes the Pod
 > IP and may not be able to reach a localhost-only bind.
 
 ### Pod spec example
@@ -166,7 +166,7 @@ stuck and needs a restart.
 If you deploy Secrets Provider in standalone mode with the chart, probe configuration is
 customizable from `standalone.probes` in `helm/secrets-provider/values.yaml`:
 
-- Default probe port: `8080`
+- Default probe port: `8080`.
 - Default container port name: `probes`
 - Default liveness probe: `GET /healthz` with `initialDelaySeconds: 5`, `periodSeconds: 10`
 - Default readiness probe: `GET /readyz` with `initialDelaySeconds: 5`, `periodSeconds: 5`
@@ -192,6 +192,40 @@ standalone:
 ```
 
 You can apply this from Helm with `--set` or a values file.
+
+### Exec probe fallback
+
+`httpGet` probes are the recommended configuration. If the kubelet can't reach
+the Pod's probe port, for example because of NetworkPolicy or CNI restrictions,
+or if policy only allows exec probes, use the scripts shipped in the image
+instead:
+
+- `/conjur/status/check-alive.sh` checks `/healthz`
+- `/conjur/status/check-ready.sh` checks `/readyz`
+
+They call the same endpoints over loopback, so exec and `httpGet` probes always
+report the same state. Each script exits with `0` on a 2xx response and `1`
+otherwise.
+
+Each script takes the port as an optional argument. Without it, the port is taken
+from `SERVER_ADDRESS`, then defaults to `8080`. Pass the port when you set the
+address with the `conjur.org/server-address` annotation, since probes can't see
+annotations. With exec probes, the server can also bind to `127.0.0.1` only.
+
+```yaml
+livenessProbe:
+  exec:
+    command: ["/conjur/status/check-alive.sh", "8080"]
+readinessProbe:
+  exec:
+    command: ["/conjur/status/check-ready.sh", "8080"]
+```
+
+With the Helm chart, set `standalone.probes.type` to `exec`. The scripts get
+the port from `standalone.probes.port`.
+
+> Don't mount a volume at `/conjur/status` in standalone mode, since it would
+> hide the scripts. They're also available in `/usr/local/bin`.
 
 ## Related docs
 
