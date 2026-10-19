@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   so each refresh gets its full retry limit.
 - Secret files are no longer moved into place when closing the temporary file fails,
   since its content may be incomplete.
+- The Helm chart now sets `SERVER_ADDRESS` from `standalone.probes.port` in
+  standalone mode. Previously the server always listened on `8080`, so probes
+  failed when the port was changed.
 
 ## [1.11.1] - 2026-08-03
 

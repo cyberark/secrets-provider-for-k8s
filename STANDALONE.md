@@ -166,7 +166,7 @@ stuck and needs a restart.
 If you deploy Secrets Provider in standalone mode with the chart, probe configuration is
 customizable from `standalone.probes` in `helm/secrets-provider/values.yaml`:
 
-- Default probe port: `8080`.
+- Default probe port: `8080`. The chart sets `SERVER_ADDRESS` to listen on it.
 - Default container port name: `probes`
 - Default liveness probe: `GET /healthz` with `initialDelaySeconds: 5`, `periodSeconds: 10`
 - Default readiness probe: `GET /readyz` with `initialDelaySeconds: 5`, `periodSeconds: 5`
