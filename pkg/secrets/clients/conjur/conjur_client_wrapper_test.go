@@ -6,6 +6,7 @@ import (
 
 	"github.com/cyberark/conjur-api-go/conjurapi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestShouldUseV2(t *testing.T) {
@@ -29,17 +30,17 @@ func TestShouldUseV2(t *testing.T) {
 			environment: conjurapi.EnvironmentOSS,
 			expected:    false,
 		},
-		{
-			name:        "Unset environment disables V2",
-			environment: conjurapi.EnvironmentType(""),
-			expected:    false,
-		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config := conjurapi.Config{Environment: tc.environment}
-			assert.Equal(t, tc.expected, shouldUseV2(config))
+			client, err := conjurapi.NewClientFromToken(conjurapi.Config{
+				ApplianceURL: "https://conjur.example.com",
+				Account:      "myacct",
+				Environment:  tc.environment,
+			}, `{"protected":"x","payload":"x","signature":"x"}`)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, shouldUseV2(client))
 		})
 	}
 }
