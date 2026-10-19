@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Security
 - Updated dependencies to address known CVEs.
 
+### Added
+- Standalone mode reports unhealthy on `/healthz` when a single provisioning attempt
+  runs for more than 10 minutes, or 10 times `CONJUR_HTTP_TIMEOUT` if that's longer,
+  so a stuck process gets restarted. Provisioning failures still only affect `/readyz`.
+
 ### Changed
 - Charts and manifests updated to mount /tmp as needed for authn-k8s
 - Charts and manifests updated to use projected downwardAPI data by default

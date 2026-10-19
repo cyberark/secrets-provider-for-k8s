@@ -458,3 +458,24 @@ func TestReadAnnotations(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestStallTimeout(t *testing.T) {
+	testCases := []struct {
+		description string
+		setting     string
+		expected    time.Duration
+	}{
+		{"unset", "", secrets.DefaultStallTimeout},
+		{"invalid", "soon", secrets.DefaultStallTimeout},
+		{"negative", "-30", secrets.DefaultStallTimeout},
+		{"default HTTP timeout in seconds", "60", secrets.DefaultStallTimeout},
+		{"high HTTP timeout in seconds", "600", 100 * time.Minute},
+		{"high HTTP timeout as a duration", "2m", 20 * time.Minute},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			assert.Equal(t, tc.expected, stallTimeout(tc.setting))
+		})
+	}
+}

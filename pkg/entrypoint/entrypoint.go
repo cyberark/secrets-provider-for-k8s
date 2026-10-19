@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -200,12 +201,14 @@ func startSecretsProviderWithDeps(
 	// Only set when it exists: a nil *server.Server in the interface wouldn't be nil
 	if httpServer != nil {
 		runner.Readiness = httpServer
+		runner.Health = httpServer
 	}
 	if err = runner.Run(runCtx, secrets.ProviderRefreshConfig{
 		Mode:                  containerMode,
 		SecretRefreshInterval: secretsConfig.SecretsRefreshInterval,
 		RetryInterval:         time.Duration(secretsConfig.RetryIntervalSec) * time.Second,
 		RetryCountLimit:       secretsConfig.RetryCountLimit,
+		StallTimeout:          stallTimeout(os.Getenv("CONJUR_HTTP_TIMEOUT")),
 	}); err != nil {
 		logError(err.Error())
 	}
@@ -360,6 +363,27 @@ func cancelOnSignal(ctx context.Context) (context.Context, context.CancelFunc) {
 		}
 	}()
 	return ctx, cancel
+}
+
+// stallTimeout returns how long a single provisioning attempt may run before the
+// process is considered stuck. It scales with the Conjur HTTP timeout, so slow
+// requests that are still within their timeout aren't mistaken for a stall.
+func stallTimeout(httpTimeoutSetting string) time.Duration {
+	return max(
+		secrets.DefaultStallTimeout,
+		secrets.StallTimeoutPerHTTPTimeout*parseHTTPTimeout(httpTimeoutSetting),
+	)
+}
+
+// parseHTTPTimeout parses CONJUR_HTTP_TIMEOUT, which conjur-api-go reads as a
+// number of seconds and conjur-authn-k8s-client as a duration. It returns 0 if
+// the setting is empty or invalid.
+func parseHTTPTimeout(setting string) time.Duration {
+	if seconds, err := strconv.Atoi(setting); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	timeout, _ := time.ParseDuration(setting)
+	return timeout
 }
 
 // newCustomEnv returns an EnvFunc that looks up a setting in the Pod annotations

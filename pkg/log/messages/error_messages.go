@@ -143,3 +143,6 @@ const CSPFK095E string = "CSPFK095E Invalid namespace '%s' in allowlist: must be
 
 // Shutdown
 const CSPFK099E string = "CSPFK099E Timed out after %s waiting for secret refresh to finish during shutdown"
+
+// Stall detection
+const CSPFK100E string = "CSPFK100E Secrets provisioning has been running for more than %s, marking Secrets Provider unhealthy"

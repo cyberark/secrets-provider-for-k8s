@@ -1069,3 +1069,148 @@ func TestRunnerRunUsesProviderCleanerForInformerEvents(t *testing.T) {
 	cancel()
 	assert.NoError(t, <-done)
 }
+
+type fakeHealthReporter struct {
+	unhealthy atomic.Bool
+}
+
+func (f *fakeHealthReporter) SetHealthy(healthy bool) {
+	f.unhealthy.Store(!healthy)
+}
+
+func TestDetectStall(t *testing.T) {
+	t.Run("attempt within timeout keeps process healthy", func(t *testing.T) {
+		health := &fakeHealthReporter{}
+		provide := detectStall(50*time.Millisecond, health, goodProvider().provide)
+
+		_, err := provide(t.Context())
+		require.NoError(t, err)
+		// Let the timer fire if it wasn't stopped
+		time.Sleep(100 * time.Millisecond)
+		assert.False(t, health.unhealthy.Load())
+	})
+
+	t.Run("attempt over timeout marks process unhealthy", func(t *testing.T) {
+		health := &fakeHealthReporter{}
+		unblock := make(chan struct{})
+		provide := detectStall(20*time.Millisecond, health, func(context.Context) (bool, error) {
+			<-unblock
+			return false, nil
+		})
+
+		done := make(chan struct{})
+		go func() {
+			_, _ = provide(t.Context())
+			close(done)
+		}()
+
+		assert.Eventually(t, health.unhealthy.Load, time.Second, 10*time.Millisecond)
+		close(unblock)
+		<-done
+		assert.True(t, health.unhealthy.Load(), "process should stay unhealthy after a stall")
+	})
+
+	t.Run("retrying fast-failing attempts isn't a stall", func(t *testing.T) {
+		health := &fakeHealthReporter{}
+		failing := func(context.Context) (bool, error) { return false, errors.New("Failed to Provide") }
+		provide := RetryableSecretProvider(
+			10*time.Millisecond, -1, detectStall(50*time.Millisecond, health, failing), nil,
+		)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		_, err := provide(ctx)
+		assert.Error(t, err)
+		assert.False(t, health.unhealthy.Load())
+	})
+}
+
+func TestRunnerRunStandaloneStalledRefreshFailsLiveness(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	httpServer, err := server.NewServer("127.0.0.1:0")
+	require.NoError(t, err)
+	httpServer.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(ctx)
+	}()
+
+	// The initial provision succeeds, then a periodic refresh gets stuck
+	unblock := make(chan struct{})
+	var calls atomic.Int32
+	provider := func(context.Context) (bool, error) {
+		if calls.Add(1) == 2 {
+			<-unblock
+		}
+		return false, nil
+	}
+	runner := newTestRunner(provider, updater.fileUpdater, httpServer)
+	runner.Health = httpServer
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, ProviderRefreshConfig{
+			Mode:                  config.ContainerModeStandalone,
+			SecretRefreshInterval: 50 * time.Millisecond,
+			StallTimeout:          100 * time.Millisecond,
+		})
+	}()
+
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+	assert.Eventually(t, func() bool {
+		resp, reqErr := client.Get("http://" + httpServer.Address() + "/healthz")
+		if reqErr != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusServiceUnavailable
+	}, 2*time.Second, 20*time.Millisecond, "healthz should return 503 once a refresh stalls")
+
+	close(unblock)
+	cancel()
+	assert.NoError(t, <-done)
+}
+
+func TestRunnerRunDetectsStalledCleanup(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	// Unbuffered, so ProvideWithCleanup blocks until the call is received
+	cleaner := &mockK8sSecretsCleaner{
+		removedKeys:  map[string][]string{"test-namespace/secret": {"removed-key"}},
+		cleanupCalls: make(chan map[string][]string),
+	}
+	events := make(chan k8sinformer.SecretEvent, 1)
+	health := &fakeHealthReporter{}
+	runner := &Runner{
+		Provider: Provider{Provide: goodProvider().provide, Cleaner: cleaner},
+		Status:   updater.fileUpdater,
+		Health:   health,
+		Events:   events,
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, ProviderRefreshConfig{
+			Mode:         config.ContainerModeStandalone,
+			StallTimeout: 50 * time.Millisecond,
+		})
+	}()
+
+	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "test-namespace"}}
+	events <- k8sinformer.SecretEvent{Secret: secret, OldSecret: secret, EventType: k8sinformer.SecretEventTypeUpdate}
+
+	assert.Eventually(t, health.unhealthy.Load, 2*time.Second, 10*time.Millisecond)
+	<-cleaner.cleanupCalls
+	cancel()
+	assert.NoError(t, <-done)
+}

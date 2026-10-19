@@ -152,8 +152,14 @@ containers:
       periodSeconds: 10
 ```
 
-`/healthz` reports process health. `/readyz` reports provider readiness based on
-the latest secret provisioning results.
+`/readyz` reports provider readiness based on the latest secret provisioning
+results. Provisioning failures, such as Conjur being unreachable, only make the
+provider not ready; they never cause a container restart.
+
+`/healthz` reports whether the process is still making progress. It fails only
+when a single provisioning attempt has been running for more than 10 minutes,
+or 10 times `CONJUR_HTTP_TIMEOUT` if that's longer, which means the process is
+stuck and needs a restart.
 
 ### Helm probe configuration
 

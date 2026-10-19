@@ -25,6 +25,14 @@ const (
 	shutdownGracePeriod      = time.Duration(5 * time.Second)
 	informerDebounceDelay    = time.Duration(200 * time.Millisecond)
 	informerDebounceMaxDelay = time.Duration(10 * time.Second)
+	// DefaultStallTimeout is the minimum time a single provisioning attempt may run
+	// before the process is considered stuck. Every Conjur and K8s call has its own
+	// timeout, so an attempt running this long means a bug rather than a slow network.
+	DefaultStallTimeout = time.Duration(10 * time.Minute)
+	// StallTimeoutPerHTTPTimeout is how many Conjur HTTP timeouts a single
+	// provisioning attempt may use up before it's considered stuck, for when
+	// CONJUR_HTTP_TIMEOUT is set high enough to exceed DefaultStallTimeout.
+	StallTimeoutPerHTTPTimeout = 10
 )
 
 // CommonProviderConfig provides config that is common to all providers
@@ -158,6 +166,15 @@ type ProviderRefreshConfig struct {
 	SecretRefreshInterval time.Duration
 	RetryInterval         time.Duration
 	RetryCountLimit       int
+	// StallTimeout is how long a single provisioning attempt may run before the
+	// process is reported unhealthy. Zero disables stall detection.
+	StallTimeout time.Duration
+}
+
+// HealthReporter reports whether the process is still making progress,
+// e.g. through the standalone mode liveness probe.
+type HealthReporter interface {
+	SetHealthy(healthy bool)
 }
 
 // ReadinessReporter reports whether the latest secrets provisioning succeeded,
@@ -173,6 +190,8 @@ type Runner struct {
 	Status   StatusUpdater
 	// Readiness is optional; leave it nil when there's nothing to report to.
 	Readiness ReadinessReporter
+	// Health is optional; leave it nil when there's nothing to report to.
+	Health HealthReporter
 	// Events triggers a refresh on K8s Secret changes. It's optional, and only
 	// set for K8s Secrets mode, where Provider has a Cleaner.
 	Events <-chan k8sinformer.SecretEvent
@@ -192,6 +211,15 @@ func (r *Runner) Run(ctx context.Context, cfg ProviderRefreshConfig) error {
 	defer cancel()
 
 	provideSecrets := r.Provider.Provide
+	cleaner := r.Provider.Cleaner
+	// Wrap before adding retries, so each attempt is timed on its own and
+	// retrying indefinitely isn't mistaken for being stuck
+	if r.Health != nil && cfg.StallTimeout > 0 {
+		provideSecrets = detectStall(cfg.StallTimeout, r.Health, provideSecrets)
+		if cleaner != nil {
+			cleaner = stallDetectingCleaner{cleaner, cfg.StallTimeout, r.Health}
+		}
+	}
 	status := r.Status
 	setReady := func(err error) {
 		if r.Readiness != nil {
@@ -258,7 +286,7 @@ func (r *Runner) Run(ctx context.Context, cfg ProviderRefreshConfig) error {
 	if r.Events != nil {
 		informerCfg := informerConfig{
 			informerEvents: r.Events,
-			cleaner:        r.Provider.Cleaner,
+			cleaner:        cleaner,
 			errors:         refreshErrors,
 			onSetReady:     setReady,
 		}
@@ -274,6 +302,35 @@ func (r *Runner) Run(ctx context.Context, cfg ProviderRefreshConfig) error {
 	}
 
 	return waitForQuitOrError(ctx, cfg.Mode, refreshErrors)
+}
+
+// detectStall returns a ProviderFunc that reports the process unhealthy if a
+// call of provide runs longer than timeout. It stays unhealthy afterwards, since
+// a stuck process needs a restart.
+func detectStall(timeout time.Duration, health HealthReporter, provide ProviderFunc) ProviderFunc {
+	return func(ctx context.Context) (bool, error) {
+		timer := time.AfterFunc(timeout, func() {
+			log.Error(messages.CSPFK100E, timeout)
+			health.SetHealthy(false)
+		})
+		defer timer.Stop()
+		return provide(ctx)
+	}
+}
+
+// stallDetectingCleaner applies stall detection to ProvideWithCleanup, which
+// isn't called through the provider's ProviderFunc.
+type stallDetectingCleaner struct {
+	K8sSecretsCleaner
+	timeout time.Duration
+	health  HealthReporter
+}
+
+func (c stallDetectingCleaner) ProvideWithCleanup(ctx context.Context, keysToRemove map[string][]string) (bool, error) {
+	provide := func(ctx context.Context) (bool, error) {
+		return c.K8sSecretsCleaner.ProvideWithCleanup(ctx, keysToRemove)
+	}
+	return detectStall(c.timeout, c.health, provide)(ctx)
 }
 
 // waitForQuitOrError blocks until ctx is cancelled, or until a refresh error
