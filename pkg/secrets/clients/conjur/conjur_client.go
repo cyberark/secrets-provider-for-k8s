@@ -2,6 +2,7 @@ package conjur
 
 import (
 	"github.com/cyberark/conjur-api-go/conjurapi"
+	"github.com/cyberark/conjur-api-go/conjurapi/contract"
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
@@ -40,17 +41,16 @@ func NewConjurClient(tokenData []byte) (ConjurClient, error) {
 	// Wrap the client to provide API V2 with V1 fallback
 	wrapper := &conjurClientWrapper{
 		client: client,
-		useV2:  shouldUseV2(config),
+		useV2:  shouldUseV2(client),
 	}
 
 	return wrapper, nil
 }
 
-// shouldUseV2 reports whether the V2 batch retrieval API should be attempted for
-// the given configuration. V2 batch retrieval is only available on Idira Secrets
-// Manager SaaS (including Edge, which is detected as SaaS). For self-hosted and
-// OSS it is unavailable, so we skip it to avoid attempting (and warning about) an
-// unsupported request on every retrieval cycle.
-func shouldUseV2(config conjurapi.Config) bool {
-	return config.IsSaaS()
+// shouldUseV2 reports whether the V2 batch retrieval API should be attempted,
+// as decided by the conjur-api-go capability registry. Where the SDK doesn't
+// support it (e.g. Self-Hosted), we skip it to avoid attempting (and warning
+// about) an unsupported request on every retrieval cycle.
+func shouldUseV2(client *conjurapi.Client) bool {
+	return client.CapabilityStatus(contract.CapabilityBatchRetrieveSecretsV2) == contract.StatusSupported
 }

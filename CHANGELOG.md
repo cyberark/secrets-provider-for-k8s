@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Charts and manifests updated to mount /tmp as needed for authn-k8s
 - Charts and manifests updated to use projected downwardAPI data by default
 - Replace In-Memory Checksum Cache with Live K8s Secret Comparison. CNJR-15673
+- V2 batch secret retrieval is now enabled based on conjur-api-go's capability
+  registry instead of a local SaaS check, so support for Self-Hosted is decided
+  in the SDK. (CNJR-13122)
 
 ## [1.11.1] - 2026-08-03
 
