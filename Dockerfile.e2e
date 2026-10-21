@@ -10,6 +10,7 @@ RUN curl -sSL https://sdk.cloud.google.com | bash -s -- --disable-prompts --inst
 ENV PATH="/usr/local/google-cloud-sdk/bin:${PATH}"
 RUN gcloud components install gke-gcloud-auth-plugin --quiet
 RUN apk add --no-cache -X https://dl-cdn.alpinelinux.org/alpine/edge/community go
+ENV GOTOOLCHAIN=auto
 
 # Install Openshift CLI
 ARG TARGETARCH
