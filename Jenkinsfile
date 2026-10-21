@@ -92,6 +92,12 @@ pipeline {
     // Values to direct scan results to the right place in DefectDojo
     INFRAPOOL_PRODUCT_NAME = "${productName}"
     INFRAPOOL_PRODUCT_TYPE_NAME = "${productTypeName}"
+
+    // Allow Go to switch to the toolchain version required by go.mod (1.27.3).
+    // The shared CI agent image ships Go 1.27.2 with GOTOOLCHAIN=local; 'auto'
+    // lets the toolchain manager satisfy the go.mod minimum without a DevOps
+    // agent-image rebuild.
+    GOTOOLCHAIN = 'auto'
   }
 
   triggers {
