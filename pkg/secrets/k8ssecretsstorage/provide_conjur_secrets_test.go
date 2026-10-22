@@ -1931,6 +1931,40 @@ func TestProvideWithCleanup(t *testing.T) {
 	}
 }
 
+func TestProvideWithCleanupRetriesKeysAfterFailure(t *testing.T) {
+	mocks := newTestMocks()
+	mocks.setPermissions(false, false, false)
+	mocks.kubeClient.AddSecret("k8s-labeled-secret1", map[string]string{}, k8sStorageMocks.K8sSecrets{
+		"k8s-labeled-secret1": {
+			"conjur-map": {"secret1": "conjur/var/path1"},
+			"secret1":    {"value": "old-value1"},
+			"secret2":    {"value": "stale-value2"},
+		},
+	}["k8s-labeled-secret1"])
+	provider := mocks.newProvider([]string{})
+
+	mocks.kubeClient.ErrOnUpdate = errors.New("update failed")
+	_, err := provider.ProvideWithCleanup(t.Context(), map[string][]string{"k8s-labeled-secret1": {"secret2"}})
+	require.Error(t, err)
+	assert.Contains(t, mocks.kubeClient.InspectSecret("k8s-labeled-secret1"), "secret2")
+
+	// A later run without keys to remove, such as a periodic refresh, retries the removal
+	mocks.kubeClient.ErrOnUpdate = nil
+	_, err = provider.Provide(t.Context())
+	require.NoError(t, err)
+	assert.NotContains(t, mocks.kubeClient.InspectSecret("k8s-labeled-secret1"), "secret2")
+	assert.Nil(t, provider.pendingKeysToRemove, "keys should be forgotten once removed")
+}
+
+func TestMergeKeysToRemove(t *testing.T) {
+	merged := mergeKeysToRemove(
+		map[string][]string{"secret1": {"a", "b"}},
+		map[string][]string{"secret1": {"b", "c"}, "secret2": {"d"}},
+	)
+	assert.Equal(t, map[string][]string{"secret1": {"a", "b", "c"}, "secret2": {"d"}}, merged)
+	assert.Empty(t, mergeKeysToRemove(nil, nil))
+}
+
 func TestBase64PKCS12SecretPreservesTrailingNull(t *testing.T) {
 	original := []byte{0xde, 0xad, 0xbe, 0xef, 0x00}
 	encoded := make([]byte, base64.StdEncoding.EncodedLen(len(original)))

@@ -441,7 +441,8 @@ func informerTriggeredProvider(
 		var updated bool
 		var err error
 		// ProvideWithCleanup is not wrapped with retry logic in the way the provideSecrets func is, so it will only
-		// attempt once if keys need removing
+		// attempt once if keys need removing. If it fails, the cleaner keeps the keys and removes them on its
+		// next run, so they can be reset here either way.
 		if len(keysToRemoveCumulative) > 0 {
 			updated, err = cfg.cleaner.ProvideWithCleanup(ctx, keysToRemoveCumulative)
 			keysToRemoveCumulative = make(map[string][]string)

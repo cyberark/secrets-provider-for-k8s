@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The Helm chart now sets `SERVER_ADDRESS` from `standalone.probes.port` in
   standalone mode. Previously the server always listened on `8080`, so probes
   failed when the port was changed.
+- When removing keys deleted from a labeled K8s Secret's `conjur-map` fails, the
+  next refresh retries it. Previously the keys stayed in the Secret.
 
 ## [1.11.1] - 2026-08-03
 

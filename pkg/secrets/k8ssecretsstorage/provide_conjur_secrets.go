@@ -102,6 +102,9 @@ type K8sProvider struct {
 	// When both periodic refresh and informer events trigger simultaneously,
 	// one goroutine will acquire the lock while the other waits.
 	mu sync.Mutex
+	// pendingKeysToRemove holds keys whose removal failed, so that the next
+	// run retries it, even if that's a periodic refresh. Protected by mu.
+	pendingKeysToRemove map[string][]string
 	// Maps template groups to corresponding K8S Secret
 	secretsGroups map[string][]*filetemplates.SecretGroup
 }
@@ -181,6 +184,7 @@ func (p *K8sProvider) Provide(ctx context.Context) (bool, error) {
 
 // ProvideWithCleanup removes specified keys from K8s secrets before updating them with Conjur values.
 // keysToRemove maps a K8s Secret name to specific keys that should be removed from a secret.
+// If it fails, the keys are kept and removed by the next Provide or ProvideWithCleanup call.
 func (p *K8sProvider) ProvideWithCleanup(ctx context.Context, keysToRemove map[string][]string) (bool, error) {
 	// Acquire lock to prevent concurrent execution.
 	// If another goroutine is executing, this will block until it completes.
@@ -200,6 +204,33 @@ func (p *K8sProvider) ProvideWithCleanup(ctx context.Context, keysToRemove map[s
 		p.mu.Unlock()
 	}()
 
+	keysToRemove = mergeKeysToRemove(p.pendingKeysToRemove, keysToRemove)
+	updated, err := p.provideWithCleanup(ctx, keysToRemove)
+	if err != nil {
+		p.pendingKeysToRemove = keysToRemove
+	} else {
+		p.pendingKeysToRemove = nil
+	}
+	return updated, err
+}
+
+// mergeKeysToRemove returns the keys in both a and b, without duplicates.
+func mergeKeysToRemove(a, b map[string][]string) map[string][]string {
+	merged := make(map[string][]string, len(a)+len(b))
+	for _, keys := range []map[string][]string{a, b} {
+		for secretKey, secretKeys := range keys {
+			for _, key := range secretKeys {
+				if !slices.Contains(merged[secretKey], key) {
+					merged[secretKey] = append(merged[secretKey], key)
+				}
+			}
+		}
+	}
+	return merged
+}
+
+// provideWithCleanup implements ProvideWithCleanup. The caller must hold p.mu.
+func (p *K8sProvider) provideWithCleanup(ctx context.Context, keysToRemove map[string][]string) (bool, error) {
 	// Use the global TracerProvider
 	tr := trace.NewOtelTracer(otel.Tracer("secrets-provider"))
 	// Retrieve required K8s Secrets and parse their Data fields.
