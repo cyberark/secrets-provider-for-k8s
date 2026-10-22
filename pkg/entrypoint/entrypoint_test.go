@@ -471,6 +471,8 @@ func TestStallTimeout(t *testing.T) {
 		{"default HTTP timeout in seconds", "60", secrets.DefaultStallTimeout},
 		{"high HTTP timeout in seconds", "600", 100 * time.Minute},
 		{"high HTTP timeout as a duration", "2m", 20 * time.Minute},
+		{"absurd HTTP timeout in seconds", "9999999999999", 240 * time.Hour},
+		{"absurd HTTP timeout as a duration", "2000000h", 240 * time.Hour},
 	}
 
 	for _, tc := range testCases {

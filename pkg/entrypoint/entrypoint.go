@@ -35,6 +35,9 @@ const (
 	tracerService              = "secrets-provider"
 	tracerEnvironment          = "production"
 	tracerID                   = 1
+	// maxHTTPTimeout caps CONJUR_HTTP_TIMEOUT when deriving the stall timeout,
+	// so that absurd values can't overflow it
+	maxHTTPTimeout = 24 * time.Hour
 )
 
 var envAnnotationsConversion = map[string]string{
@@ -377,13 +380,14 @@ func stallTimeout(httpTimeoutSetting string) time.Duration {
 
 // parseHTTPTimeout parses CONJUR_HTTP_TIMEOUT, which conjur-api-go reads as a
 // number of seconds and conjur-authn-k8s-client as a duration. It returns 0 if
-// the setting is empty or invalid.
+// the setting is empty or invalid, and caps it at maxHTTPTimeout.
 func parseHTTPTimeout(setting string) time.Duration {
 	if seconds, err := strconv.Atoi(setting); err == nil {
-		return time.Duration(seconds) * time.Second
+		// Cap before converting, since the conversion itself can overflow
+		return time.Duration(min(seconds, int(maxHTTPTimeout/time.Second))) * time.Second
 	}
 	timeout, _ := time.ParseDuration(setting)
-	return timeout
+	return min(timeout, maxHTTPTimeout)
 }
 
 // newCustomEnv returns an EnvFunc that looks up a setting in the Pod annotations

@@ -7,12 +7,17 @@ import (
 	"net"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
 )
 
-const DefaultAddress = ":8080"
+const (
+	DefaultAddress = ":8080"
+	// readHeaderTimeout stops slow clients from holding connections open
+	readHeaderTimeout = 5 * time.Second
+)
 
 type Server struct {
 	listener   net.Listener
@@ -35,7 +40,7 @@ func NewServer(address string) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", server.healthHandler)
 	mux.HandleFunc("/readyz", server.readyHandler)
-	server.httpServer = &http.Server{Handler: mux}
+	server.httpServer = &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout}
 
 	return server, nil
 }
@@ -45,7 +50,8 @@ func (s *Server) Start() {
 	go func() {
 		err := s.httpServer.Serve(s.listener)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return
+			// Probes fail from now on, so liveness restarts the container
+			log.Error(messages.CSPFK101E, err)
 		}
 	}()
 
@@ -61,8 +67,9 @@ func (s *Server) Address() string {
 }
 
 func (s *Server) SetHealthy(healthy bool) {
-	s.isHealthy.Store(healthy)
-	log.Info(messages.CSPFK039I, healthy)
+	if s.isHealthy.Swap(healthy) != healthy {
+		log.Info(messages.CSPFK039I, healthy)
+	}
 }
 
 func (s *Server) healthHandler(w http.ResponseWriter, _ *http.Request) {
@@ -73,9 +80,11 @@ func (s *Server) healthHandler(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
+// SetReady is called after every provisioning attempt, so it only logs changes.
 func (s *Server) SetReady(ready bool) {
-	s.isReady.Store(ready)
-	log.Info(messages.CSPFK040I, ready)
+	if s.isReady.Swap(ready) != ready {
+		log.Info(messages.CSPFK040I, ready)
+	}
 }
 
 func (s *Server) readyHandler(w http.ResponseWriter, _ *http.Request) {

@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   failed when the port was changed.
 - When removing keys deleted from a labeled K8s Secret's `conjur-map` fails, the
   next refresh retries it. Previously the keys stayed in the Secret.
+- Standalone mode logs an error when the HTTP server for the probes stops
+  unexpectedly, and only logs readiness and health status when it changes.
 
 ## [1.11.1] - 2026-08-03
 
