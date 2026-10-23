@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets"
@@ -25,7 +27,7 @@ type mockRetriever struct {
 	err  error
 }
 
-func (r mockRetriever) Retrieve(ids []string, c context.Context) (map[string][]byte, error) {
+func (r mockRetriever) Retrieve(c context.Context, ids []string) (map[string][]byte, error) {
 	return r.data, r.err
 }
 
@@ -34,12 +36,8 @@ type mockProviderFactory struct {
 	errs         []error
 }
 
-func (p mockProviderFactory) GetProvider(traceContext context.Context, secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig secrets.ProviderConfig) (secrets.ProviderFunc, []error) {
-	return p.providerFunc, p.errs
-}
-
-func getMockStatusUpdater() secrets.StatusUpdater {
-	return mockStatusUpdater{}
+func (p mockProviderFactory) GetProvider(secretsRetrieverFunc conjur.RetrieveSecretsFunc, providerConfig secrets.ProviderConfig) (secrets.Provider, []error) {
+	return secrets.Provider{Provide: p.providerFunc}, p.errs
 }
 
 type mockStatusUpdater struct{}
@@ -128,7 +126,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				}.Retrieve,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -150,7 +148,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				}.Retrieve,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{errors.New("provider factory failure")},
@@ -173,7 +171,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: errors.New("retriever factory failure"),
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -195,7 +193,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: nil,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -217,7 +215,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: nil,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -240,7 +238,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				err: nil,
 			},
 			providerFactory: mockProviderFactory{
-				providerFunc: func() (bool, error) {
+				providerFunc: func(context.Context) (bool, error) {
 					return true, nil
 				},
 				errs: []error{},
@@ -248,6 +246,27 @@ func TestStartSecretsProvider(t *testing.T) {
 			assertions: func(t *testing.T, code int, logs string) {
 				assert.Equal(t, 1, code)
 				assert.Contains(t, logs, "CSPFK015E")
+			},
+		},
+		{
+			description: "standalone mode fails when HTTP server can't be created",
+			environment: editableMap(env).Copy().Edit("SERVER_ADDRESS", "invalid-address"),
+			annotations: editableMap{
+				"conjur.org/authn-identity":      "host/alice",
+				"conjur.org/container-mode":      "standalone",
+				"conjur.org/secrets-destination": "k8s_secrets",
+			},
+			retrieverFactory: mockRetrieverFactory{
+				retriever: mockRetriever{}.Retrieve,
+			},
+			providerFactory: mockProviderFactory{
+				providerFunc: func(context.Context) (bool, error) {
+					return true, nil
+				},
+			},
+			assertions: func(t *testing.T, code int, logs string) {
+				assert.Equal(t, 1, code)
+				assert.Contains(t, logs, "CSPFK094E")
 			},
 		},
 	}
@@ -291,7 +310,7 @@ func TestStartSecretsProvider(t *testing.T) {
 				retrieverFactory,
 				fakeAuthFactory,
 				tc.providerFactory.GetProvider,
-				getMockStatusUpdater,
+				mockStatusUpdater{},
 			)
 
 			tc.assertions(t, exitCode, buf.String())
@@ -371,21 +390,14 @@ func TestCustomEnv(t *testing.T) {
 			buf := &bytes.Buffer{}
 			log.InfoLogger.SetOutput(buf)
 
-			// Setup global annotations map
-			annotationsMap = tc.annotations
-
-			defer func() {
-				annotationsMap = nil
-				log.InfoLogger.SetOutput(os.Stdout)
-			}()
+			defer log.InfoLogger.SetOutput(os.Stdout)
 
 			// Setup environment variables
 			for k, v := range tc.environment {
 				t.Setenv(k, v)
 			}
 
-			// Call customEnv
-			result := customEnv(tc.key)
+			result := newCustomEnv(tc.annotations)(tc.key)
 
 			// Assertions
 			assert.Equal(t, tc.expectedValue, result)
@@ -396,66 +408,76 @@ func TestCustomEnv(t *testing.T) {
 	}
 }
 
-func TestGetContainerMode(t *testing.T) {
+// TestCancelOnSignal verifies that SIGTERM cancels the context used to run
+// sidecar and standalone modes. The signal handler also keeps a sidecar with
+// no refresh configured from tripping Go's deadlock detector while it waits.
+func TestCancelOnSignal(t *testing.T) {
+	ctx, stop := cancelOnSignal(t.Context())
+	defer stop()
+
+	select {
+	case <-ctx.Done():
+		t.Fatal("context cancelled before any signal was sent")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	proc, err := os.FindProcess(os.Getpid())
+	assert.NoError(t, err)
+	assert.NoError(t, proc.Signal(syscall.SIGTERM))
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("context was not cancelled after SIGTERM")
+	}
+}
+
+func TestReadAnnotations(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	t.Run("missing file returns no annotations and no error", func(t *testing.T) {
+		podAnnotations, err := readAnnotations(filepath.Join(tmpDir, "missing"))
+		assert.NoError(t, err)
+		assert.Nil(t, podAnnotations)
+	})
+
+	t.Run("valid file is parsed", func(t *testing.T) {
+		path := filepath.Join(tmpDir, "valid")
+		assert.NoError(t, os.WriteFile(path, []byte(`conjur.org/container-mode="sidecar"`+"\n"), 0666))
+
+		podAnnotations, err := readAnnotations(path)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]string{"conjur.org/container-mode": "sidecar"}, podAnnotations)
+	})
+
+	t.Run("malformed file returns an error", func(t *testing.T) {
+		path := filepath.Join(tmpDir, "malformed")
+		assert.NoError(t, os.WriteFile(path, []byte("not an annotation\n"), 0666))
+
+		_, err := readAnnotations(path)
+		assert.Error(t, err)
+	})
+}
+
+func TestStallTimeout(t *testing.T) {
 	testCases := []struct {
-		description   string
-		annotations   map[string]string
-		environment   map[string]string
-		expectedValue string
+		description string
+		setting     string
+		expected    time.Duration
 	}{
-		{
-			description:   "returns default 'init' when neither annotation nor env set",
-			annotations:   map[string]string{},
-			environment:   map[string]string{},
-			expectedValue: "init",
-		},
-		{
-			description: "returns annotation value even if env var is set",
-			annotations: map[string]string{
-				"conjur.org/container-mode": "application",
-			},
-			environment: map[string]string{
-				"CONTAINER_MODE": "sidecar",
-			},
-			expectedValue: "application",
-		},
-		{
-			description: "returns environment value when annotation not set",
-			annotations: map[string]string{},
-			environment: map[string]string{
-				"CONTAINER_MODE": "sidecar",
-			},
-			expectedValue: "sidecar",
-		},
-		{
-			description: "returns default 'init' when env has invalid value",
-			annotations: map[string]string{},
-			environment: map[string]string{
-				"CONTAINER_MODE": "invalid-mode",
-			},
-			expectedValue: "init",
-		},
+		{"unset", "", secrets.DefaultStallTimeout},
+		{"invalid", "soon", secrets.DefaultStallTimeout},
+		{"negative", "-30", secrets.DefaultStallTimeout},
+		{"default HTTP timeout in seconds", "60", secrets.DefaultStallTimeout},
+		{"high HTTP timeout in seconds", "600", 100 * time.Minute},
+		{"high HTTP timeout as a duration", "2m", 20 * time.Minute},
+		{"absurd HTTP timeout in seconds", "9999999999999", 240 * time.Hour},
+		{"absurd HTTP timeout as a duration", "2000000h", 240 * time.Hour},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
-			// Setup global annotations map
-			annotationsMap = tc.annotations
-
-			defer func() {
-				annotationsMap = nil
-			}()
-
-			// Setup environment variables
-			for k, v := range tc.environment {
-				t.Setenv(k, v)
-			}
-
-			// Call getContainerMode
-			result := getContainerMode()
-
-			// Assertions
-			assert.Equal(t, tc.expectedValue, result)
+			assert.Equal(t, tc.expected, stallTimeout(tc.setting))
 		})
 	}
 }

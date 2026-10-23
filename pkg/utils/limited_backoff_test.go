@@ -44,7 +44,7 @@ func TestLimitedBackOff(t *testing.T) {
 	})
 }
 
-func testLimitedBackOff(t *testing.T, backOff *limitedBackOff, retryLimit int, interval time.Duration) {
+func testLimitedBackOff(t *testing.T, backOff *LimitedBackOff, retryLimit int, interval time.Duration) {
 	t.Run("When calling NextBackOff until retry limit is reached", func(t *testing.T) {
 		results := callMultipleNextBackOffs(backOff, retryLimit)
 		assertResultsEqualExpected(t, interval, results)
@@ -59,7 +59,7 @@ func testLimitedBackOff(t *testing.T, backOff *limitedBackOff, retryLimit int, i
 	})
 }
 
-func callMultipleNextBackOffs(limitedBackOff *limitedBackOff, count int) []time.Duration {
+func callMultipleNextBackOffs(limitedBackOff *LimitedBackOff, count int) []time.Duration {
 	results := make([]time.Duration, count)
 	for i := 0; i < count; i++ {
 		results[i] = limitedBackOff.NextBackOff()
@@ -73,6 +73,6 @@ func assertResultsEqualExpected(t *testing.T, expected time.Duration, results []
 	}
 }
 
-func assertRetryCount(t *testing.T, backOff *limitedBackOff, expected int) {
+func assertRetryCount(t *testing.T, backOff *LimitedBackOff, expected int) {
 	assert.Equal(t, expected, backOff.RetryCount())
 }

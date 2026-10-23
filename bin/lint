@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs golangci-lint, configured in .golangci.yml, in a Docker container.
+# Can be run locally or from Jenkins. Any arguments are passed on to
+# `golangci-lint run`, e.g. `./bin/lint --fix`.
+golangci_lint_version=v2.15.0
+
+. bin/build_utils
+
+# Module downloads go through the corporate proxy on CyberArk laptops
+retrieve_cyberark_ca_cert
+
+docker run --rm \
+  -v "$PWD:/secrets-provider-for-k8s" \
+  -v "$PWD/build_ca_certificate:/usr/local/share/ca-certificates:ro" \
+  -w /secrets-provider-for-k8s \
+  "golangci/golangci-lint:${golangci_lint_version}" \
+  sh -c 'update-ca-certificates > /dev/null 2>&1 || true; golangci-lint run "$@" ./...' lint "$@"

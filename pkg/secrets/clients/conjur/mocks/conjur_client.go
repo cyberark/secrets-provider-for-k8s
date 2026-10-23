@@ -17,7 +17,7 @@ type ConjurMockClient struct {
 	AutoGenerateResults bool
 }
 
-func (mc *ConjurMockClient) RetrieveSecrets(variableIDs []string, _ context.Context) (map[string][]byte, error) {
+func (mc *ConjurMockClient) RetrieveSecrets(_ context.Context, variableIDs []string) (map[string][]byte, error) {
 	return mc.RetrieveBatchSecretsSafe(variableIDs)
 }
 
@@ -78,7 +78,8 @@ func (mc *ConjurMockClient) Resources(filter *conjurapi.ResourceFilter) (resourc
 	// This code is based on the mock used in External Secrets Operator, see
 	// https://github.com/external-secrets/external-secrets/blob/02c6f625bd24c411f34ca1e390fdf68fc2da960c/pkg/provider/conjur/fake/fake.go
 	policyID := "conjur:policy:root"
-	if filter.Offset == 0 {
+	switch filter.Offset {
+	case 0:
 		// First "page" of secrets: 2 static ones and 98 random ones
 		secrets := []map[string]interface{}{
 			{
@@ -116,7 +117,7 @@ func (mc *ConjurMockClient) Resources(filter *conjurapi.ResourceFilter) (resourc
 		// Add 98 random secrets so we can simulate a full "page" of 100 secrets
 		secrets = append(secrets, generateRandomSecrets(98)...)
 		return secrets, nil
-	} else if filter.Offset == 100 {
+	case 100:
 		// Second "page" of secrets: 100 random ones
 		return generateRandomSecrets(100), nil
 	}

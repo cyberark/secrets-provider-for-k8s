@@ -922,3 +922,78 @@ func TestIsSystemNamespace(t *testing.T) {
 	assert.False(t, IsSystemNamespace("my-app"))
 	assert.False(t, IsSystemNamespace("production"))
 }
+
+func TestResolveContainerMode(t *testing.T) {
+	testCases := []struct {
+		description string
+		settings    map[string]string
+		expected    ContainerMode
+	}{
+		{
+			description: "empty when neither annotation nor env set",
+			settings:    map[string]string{},
+			expected:    "",
+		},
+		{
+			description: "annotation takes precedence over env",
+			settings: map[string]string{
+				ContainerModeKey: "application",
+				"CONTAINER_MODE": "sidecar",
+			},
+			expected: ContainerModeApplication,
+		},
+		{
+			description: "env used when annotation not set",
+			settings: map[string]string{
+				"CONTAINER_MODE": "sidecar",
+			},
+			expected: ContainerModeSidecar,
+		},
+		{
+			description: "env used when annotation is empty",
+			settings: map[string]string{
+				ContainerModeKey: "",
+				"CONTAINER_MODE": "standalone",
+			},
+			expected: ContainerModeStandalone,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			assert.Equal(t, tc.expected, resolveContainerMode(tc.settings))
+		})
+	}
+}
+
+func TestContainerModeRunsOnce(t *testing.T) {
+	testCases := []struct {
+		mode     ContainerMode
+		expected bool
+	}{
+		{ContainerModeInit, true},
+		{ContainerModeApplication, true},
+		{ContainerModeSidecar, false},
+		{ContainerModeStandalone, false},
+		{"", true},             // unset defaults to init behaviour
+		{"invalid-mode", true}, // unrecognized env values behave like init
+	}
+
+	for _, tc := range testCases {
+		t.Run(fmt.Sprintf("mode %q", tc.mode), func(t *testing.T) {
+			assert.Equal(t, tc.expected, tc.mode.RunsOnce())
+		})
+	}
+}
+
+func TestSettingValue(t *testing.T) {
+	const annotationKey, envVar = "conjur.org/example", "EXAMPLE"
+
+	assert.Equal(t, "", settingValue(map[string]string{}, annotationKey, envVar))
+	assert.Equal(t, "env", settingValue(map[string]string{envVar: "env"}, annotationKey, envVar))
+	assert.Equal(t, "annotation", settingValue(map[string]string{annotationKey: "annotation", envVar: "env"}, annotationKey, envVar))
+	assert.Equal(t, "env", settingValue(map[string]string{annotationKey: "", envVar: "env"}, annotationKey, envVar))
+
+	assert.False(t, settingInBoth(map[string]string{envVar: "env"}, annotationKey, envVar))
+	assert.True(t, settingInBoth(map[string]string{annotationKey: "annotation", envVar: "env"}, annotationKey, envVar))
+}

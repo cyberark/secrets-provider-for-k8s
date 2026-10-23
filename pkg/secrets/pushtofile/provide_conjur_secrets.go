@@ -12,11 +12,12 @@ import (
 	"go.opentelemetry.io/otel"
 )
 
-type fileProvider struct {
+// FileProvider is the secrets provider for Push-to-File mode.
+type FileProvider struct {
 	retrieveSecretsFunc conjur.RetrieveSecretsFunc
 	secretGroups        []*SecretGroup
-	traceContext        context.Context
 	sanitizeEnabled     bool
+	checksums           checksumCache
 }
 
 type fileProviderDepFuncs struct {
@@ -37,7 +38,7 @@ func NewProvider(
 	retrieveSecretsFunc conjur.RetrieveSecretsFunc,
 	sanitizeEnabled bool,
 	config P2FProviderConfig,
-) (*fileProvider, []error) {
+) (*FileProvider, []error) {
 
 	secretGroups, err := NewSecretGroups(config.SecretFileBasePath,
 		config.TemplateFileBasePath, config.AnnotationsMap)
@@ -45,43 +46,39 @@ func NewProvider(
 		return nil, err
 	}
 
-	return &fileProvider{
+	return &FileProvider{
 		retrieveSecretsFunc: retrieveSecretsFunc,
 		secretGroups:        secretGroups,
-		traceContext:        nil,
 		sanitizeEnabled:     sanitizeEnabled,
+		checksums:           checksumCache{},
 	}, nil
 }
 
 // Provide implements a ProviderFunc to retrieve and push secrets to the filesystem.
-func (p fileProvider) Provide() (bool, error) {
+func (p *FileProvider) Provide(ctx context.Context) (bool, error) {
 	return provideWithDeps(
-		p.traceContext,
+		ctx,
 		p.secretGroups,
 		p.sanitizeEnabled,
 		fileProviderDepFuncs{
 			retrieveSecretsFunc: p.retrieveSecretsFunc,
 			depOpenWriteCloser:  openFileAsWriteCloser,
-			depPushToWriter:     pushToWriter,
+			depPushToWriter:     p.checksums.pushToWriter,
 		},
 	)
 }
 
-func (p *fileProvider) SetTraceContext(ctx context.Context) {
-	p.traceContext = ctx
-}
-
 func provideWithDeps(
-	traceContext context.Context,
+	ctx context.Context,
 	groups []*SecretGroup,
 	sanitizeEnabled bool,
 	depFuncs fileProviderDepFuncs,
 ) (bool, error) {
 	// Use the global TracerProvider
 	tr := trace.NewOtelTracer(otel.Tracer("secrets-provider"))
-	spanCtx, span := tr.Start(traceContext, "Fetch Conjur Secrets")
+	spanCtx, span := tr.Start(ctx, "Fetch Conjur Secrets")
 	var updated bool
-	secretsByGroup, err := FetchSecretsForGroups(depFuncs.retrieveSecretsFunc, groups, spanCtx)
+	secretsByGroup, err := FetchSecretsForGroups(spanCtx, depFuncs.retrieveSecretsFunc, groups)
 	if err != nil {
 		// Delete secret files for variables that no longer exist or the user no longer has permissions to.
 		// In the future we'll delete only the secrets that are revoked, but for now we delete all secrets in
@@ -103,7 +100,7 @@ func provideWithDeps(
 	}
 	span.End()
 
-	spanCtx, span = tr.Start(traceContext, "Write Secret Files")
+	spanCtx, span = tr.Start(ctx, "Write Secret Files")
 	defer span.End()
 	for _, group := range groups {
 		_, childSpan := tr.Start(spanCtx, "Write Secret Files for group")

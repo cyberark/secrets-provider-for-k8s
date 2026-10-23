@@ -30,6 +30,46 @@ const (
 
 var DefaultRefreshInterval, _ = time.ParseDuration(DefaultRefreshIntervalStr)
 
+// ContainerMode is how the Secrets Provider container is deployed.
+type ContainerMode string
+
+// Supported container modes
+const (
+	ContainerModeInit        ContainerMode = "init"
+	ContainerModeApplication ContainerMode = "application"
+	ContainerModeSidecar     ContainerMode = "sidecar"
+	ContainerModeStandalone  ContainerMode = "standalone"
+)
+
+// RunsOnce reports whether secrets are provided once before exiting, rather
+// than kept up to date until the container is stopped. Unset or unrecognized
+// modes run once, like init mode.
+func (m ContainerMode) RunsOnce() bool {
+	return m != ContainerModeSidecar && m != ContainerModeStandalone
+}
+
+// resolveContainerMode returns the container mode from the given settings.
+// The annotation takes precedence over the CONTAINER_MODE environment variable.
+func resolveContainerMode(settings map[string]string) ContainerMode {
+	return ContainerMode(settingValue(settings, ContainerModeKey, "CONTAINER_MODE"))
+}
+
+// settingValue returns the value of a setting that can be configured with
+// either a Pod annotation or an environment variable. The annotation takes
+// precedence.
+func settingValue(settings map[string]string, annotationKey, envVar string) string {
+	if value := settings[annotationKey]; value != "" {
+		return value
+	}
+	return settings[envVar]
+}
+
+// settingInBoth reports whether a setting is configured with both a Pod
+// annotation and an environment variable.
+func settingInBoth(settings map[string]string, annotationKey, envVar string) bool {
+	return settings[annotationKey] != "" && settings[envVar] != ""
+}
+
 // Config defines the configuration parameters
 // for the authentication requests
 type Config struct {
@@ -40,7 +80,7 @@ type Config struct {
 	StoreType              string
 	SecretsRefreshInterval time.Duration
 	SanitizeEnabled        bool
-	ContainerMode          string
+	ContainerMode          ContainerMode
 	NamespaceAllowlist     string
 	ServerAddress          string
 }
@@ -50,9 +90,9 @@ type annotationType int
 // Represents each annotation input value type,
 // used during input value validation
 const (
-	TYPESTRING annotationType = iota
-	TYPEINT
-	TYPEBOOL
+	typeString annotationType = iota
+	typeInt
+	typeBool
 )
 
 type annotationRestraints struct {
@@ -87,22 +127,22 @@ const (
 
 // Define supported annotation keys for Secrets Provider config, as well as value restraints for each
 var secretsProviderAnnotations = map[string]annotationRestraints{
-	AuthnIdentityKey:          {TYPESTRING, []string{}},
-	JwtTokenPath:              {TYPESTRING, []string{}},
-	ContainerModeKey:          {TYPESTRING, []string{"init", "application", "sidecar", "standalone"}},
-	NamespaceAllowlistKey:     {TYPESTRING, []string{}},
-	SecretsDestinationKey:     {TYPESTRING, []string{"file", "k8s_secrets"}},
-	k8sSecretsKey:             {TYPESTRING, []string{}},
-	retryCountLimitKey:        {TYPEINT, []string{}},
-	retryIntervalSecKey:       {TYPEINT, []string{}},
-	SecretsRefreshIntervalKey: {TYPESTRING, []string{}},
-	SecretsRefreshEnabledKey:  {TYPEBOOL, []string{}},
-	RemoveDeletedSecretsKey:   {TYPEBOOL, []string{}},
-	debugLoggingKey:           {TYPEBOOL, []string{}},
-	logLevelKey:               {TYPESTRING, []string{"debug", "info", "warn", "error"}},
-	logTracesKey:              {TYPEBOOL, []string{}},
-	jaegerCollectorUrl:        {TYPESTRING, []string{}},
-	ServerAddressKey:          {TYPESTRING, []string{}},
+	AuthnIdentityKey:          {typeString, []string{}},
+	JwtTokenPath:              {typeString, []string{}},
+	ContainerModeKey:          {typeString, []string{string(ContainerModeInit), string(ContainerModeApplication), string(ContainerModeSidecar), string(ContainerModeStandalone)}},
+	NamespaceAllowlistKey:     {typeString, []string{}},
+	SecretsDestinationKey:     {typeString, []string{"file", "k8s_secrets"}},
+	k8sSecretsKey:             {typeString, []string{}},
+	retryCountLimitKey:        {typeInt, []string{}},
+	retryIntervalSecKey:       {typeInt, []string{}},
+	SecretsRefreshIntervalKey: {typeString, []string{}},
+	SecretsRefreshEnabledKey:  {typeBool, []string{}},
+	RemoveDeletedSecretsKey:   {typeBool, []string{}},
+	debugLoggingKey:           {typeBool, []string{}},
+	logLevelKey:               {typeString, []string{"debug", "info", "warn", "error"}},
+	logTracesKey:              {typeBool, []string{}},
+	jaegerCollectorUrl:        {typeString, []string{}},
+	ServerAddressKey:          {typeString, []string{}},
 }
 
 // Define supported annotation key prefixes for Push to File config, as well as value restraints for each.
@@ -110,12 +150,12 @@ var secretsProviderAnnotations = map[string]annotationRestraints{
 // The values listed here will confirm hardcoded formatting, dynamic annotation content will
 // be validated when used.
 var pushToFileAnnotationPrefixes = map[string]annotationRestraints{
-	"conjur.org/conjur-secrets.":             {TYPESTRING, []string{}},
-	"conjur.org/conjur-secrets-policy-path.": {TYPESTRING, []string{}},
-	"conjur.org/secret-file-path.":           {TYPESTRING, []string{}},
-	"conjur.org/secret-file-format.":         {TYPESTRING, []string{"yaml", "json", "dotenv", "bash", "properties", "template"}},
-	"conjur.org/secret-file-permissions.":    {TYPESTRING, []string{}},
-	"conjur.org/secret-file-template.":       {TYPESTRING, []string{}},
+	"conjur.org/conjur-secrets.":             {typeString, []string{}},
+	"conjur.org/conjur-secrets-policy-path.": {typeString, []string{}},
+	"conjur.org/secret-file-path.":           {typeString, []string{}},
+	"conjur.org/secret-file-format.":         {typeString, []string{"yaml", "json", "dotenv", "bash", "properties", "template"}},
+	"conjur.org/secret-file-permissions.":    {typeString, []string{}},
+	"conjur.org/secret-file-template.":       {typeString, []string{}},
 }
 
 // Define environment variables used in Secrets Provider config
@@ -218,15 +258,11 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 		}
 	}
 
-	annotRetryCountLimit := envAndAnnots[retryCountLimitKey]
-	envRetryCountLimit := envAndAnnots["RETRY_COUNT_LIMIT"]
-	if annotRetryCountLimit != "" && envRetryCountLimit != "" {
+	if settingInBoth(envAndAnnots, retryCountLimitKey, "RETRY_COUNT_LIMIT") {
 		infoList = append(infoList, fmt.Errorf(messages.CSPFK012I, "RetryCountLimit", "RETRY_COUNT_LIMIT", retryCountLimitKey))
 	}
 
-	annotRetryIntervalSec := envAndAnnots[retryIntervalSecKey]
-	envRetryIntervalSec := envAndAnnots["RETRY_INTERVAL_SEC"]
-	if annotRetryIntervalSec != "" && envRetryIntervalSec != "" {
+	if settingInBoth(envAndAnnots, retryIntervalSecKey, "RETRY_INTERVAL_SEC") {
 		infoList = append(infoList, fmt.Errorf(messages.CSPFK012I, "RetryIntervalSec", "RETRY_INTERVAL_SEC", retryIntervalSecKey))
 	}
 
@@ -237,14 +273,8 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 		errorList = append(errorList, err)
 	}
 
-	// Resolve container mode (annotation takes precedence over env)
-	annotContainerMode := envAndAnnots[ContainerModeKey]
-	envContainerMode := envAndAnnots["CONTAINER_MODE"]
-	containerMode := annotContainerMode
-	if containerMode == "" {
-		containerMode = envContainerMode
-	}
-	if annotContainerMode != "" && envContainerMode != "" {
+	containerMode := resolveContainerMode(envAndAnnots)
+	if settingInBoth(envAndAnnots, ContainerModeKey, "CONTAINER_MODE") {
 		infoList = append(infoList, fmt.Errorf(messages.CSPFK012I, "ContainerMode", "CONTAINER_MODE", ContainerModeKey))
 	}
 
@@ -253,11 +283,8 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 	// - should warn if namespace allowlist is set to '*'
 	// - must not have required K8s secrets (standalone uses label-based mode only)
 	// - must not be file store type
-	if containerMode == "standalone" {
-		namespaceAllowlist := envAndAnnots[NamespaceAllowlistKey]
-		if namespaceAllowlist == "" {
-			namespaceAllowlist = envAndAnnots["NAMESPACE_ALLOWLIST"]
-		}
+	if containerMode == ContainerModeStandalone {
+		namespaceAllowlist := settingValue(envAndAnnots, NamespaceAllowlistKey, "NAMESPACE_ALLOWLIST")
 		trimmed := strings.TrimSpace(namespaceAllowlist)
 		if trimmed != "" {
 			if trimmed == "*" {
@@ -281,35 +308,23 @@ func ValidateSecretsProviderSettings(envAndAnnots map[string]string) ([]error, [
 func NewConfig(settings map[string]string) *Config {
 	podNamespace := settings["MY_POD_NAMESPACE"]
 
-	storeType := settings[SecretsDestinationKey]
-	if storeType == "" {
-		storeType = settings["SECRETS_DESTINATION"]
-	}
+	storeType := settingValue(settings, SecretsDestinationKey, "SECRETS_DESTINATION")
 
 	k8sSecretsArr := []string{}
 	if storeType != "file" {
 		k8sSecretsArr = parseK8sSecretsList(settings)
 	}
 
-	containerMode := settings[ContainerModeKey]
-	if containerMode == "" {
-		containerMode = settings["CONTAINER_MODE"]
-	}
+	containerMode := resolveContainerMode(settings)
 
-	retryCountLimitStr := settings[retryCountLimitKey]
-	if retryCountLimitStr == "" {
-		retryCountLimitStr = settings["RETRY_COUNT_LIMIT"]
-	}
+	retryCountLimitStr := settingValue(settings, retryCountLimitKey, "RETRY_COUNT_LIMIT")
 	defaultRetryLimit := DefaultRetryCountLimit
-	if retryCountLimitStr == "" && containerMode == "standalone" {
+	if retryCountLimitStr == "" && containerMode == ContainerModeStandalone {
 		defaultRetryLimit = DefaultRetryCountLimitStandalone
 	}
 	retryCountLimit := parseIntFromStringOrDefault(retryCountLimitStr, defaultRetryLimit, MinRetryCountLimit)
 
-	retryIntervalSecStr := settings[retryIntervalSecKey]
-	if retryIntervalSecStr == "" {
-		retryIntervalSecStr = settings["RETRY_INTERVAL_SEC"]
-	}
+	retryIntervalSecStr := settingValue(settings, retryIntervalSecKey, "RETRY_INTERVAL_SEC")
 	retryIntervalSec := parseIntFromStringOrDefault(retryIntervalSecStr, DefaultRetryIntervalSec, MinRetryIntervalSec)
 
 	refreshIntervalStr := settings[SecretsRefreshIntervalKey]
@@ -321,21 +336,11 @@ func NewConfig(settings map[string]string) *Config {
 	// ignore errors here, if the interval string is null, zero is returned
 	refreshInterval, _ := time.ParseDuration(refreshIntervalStr)
 
-	sanitizeEnableStr := settings[RemoveDeletedSecretsKey]
-	if sanitizeEnableStr == "" {
-		sanitizeEnableStr = settings["REMOVE_DELETED_SECRETS"]
-	}
+	sanitizeEnableStr := settingValue(settings, RemoveDeletedSecretsKey, "REMOVE_DELETED_SECRETS")
 	sanitizeEnable := parseBoolFromStringOrDefault(sanitizeEnableStr, DefaultSanitizeEnabled)
 
-	namespaceAllowlist := settings[NamespaceAllowlistKey]
-	if namespaceAllowlist == "" {
-		namespaceAllowlist = settings["NAMESPACE_ALLOWLIST"]
-	}
-
-	serverAddress := settings[ServerAddressKey]
-	if serverAddress == "" {
-		serverAddress = settings["SERVER_ADDRESS"]
-	}
+	namespaceAllowlist := settingValue(settings, NamespaceAllowlistKey, "NAMESPACE_ALLOWLIST")
+	serverAddress := settingValue(settings, ServerAddressKey, "SERVER_ADDRESS")
 
 	return &Config{
 		PodNamespace:           podNamespace,
@@ -372,15 +377,15 @@ func validateAnnotationKey(key string) (string, map[string]annotationRestraints,
 
 func validateAnnotationValue(key string, value string, acceptedValueInfo annotationRestraints) error {
 	switch targetType := acceptedValueInfo.allowedType; targetType {
-	case TYPEINT:
+	case typeInt:
 		if _, err := strconv.Atoi(value); err != nil {
 			return fmt.Errorf(messages.CSPFK042E, key, value, "Integer")
 		}
-	case TYPEBOOL:
+	case typeBool:
 		if _, err := strconv.ParseBool(value); err != nil {
 			return fmt.Errorf(messages.CSPFK042E, key, value, "Boolean")
 		}
-	case TYPESTRING:
+	case typeString:
 		acceptedValues := acceptedValueInfo.allowedValues
 		if len(acceptedValues) > 0 && !valueInArray(value, acceptedValues) {
 			return fmt.Errorf(messages.CSPFK043E, key, value, acceptedValues)
@@ -453,14 +458,10 @@ func validRefreshInterval(intervalStr string, enableStr string, envAndAnnots map
 
 	var err error
 
-	containerMode := envAndAnnots[ContainerModeKey]
-	envContainerMode := envAndAnnots["CONTAINER_MODE"]
-	if containerMode == "" {
-		containerMode = envContainerMode
-	}
+	containerMode := resolveContainerMode(envAndAnnots)
 
 	if intervalStr != "" || enableStr != "" {
-		if containerMode != "sidecar" && containerMode != "standalone" {
+		if containerMode.RunsOnce() {
 			return fmt.Errorf(messages.CSPFK051E, "Secrets refresh is enabled while container mode is set to", containerMode)
 		}
 		enabled, _ := strconv.ParseBool(enableStr)

@@ -21,6 +21,7 @@ Thanks for your interest in the CyberArk Secrets Provider for Kubernetes. We wel
     - [Contributing workflow](#contributing-workflow)
     - [Testing](#testing)
       - [Unit testing](#unit-testing)
+      - [Linting](#linting)
       - [Integration testing](#integration-testing)
       - [Tracing](#tracing)
     - [Helm chart: Reloader image digest](#helm-chart-reloader-image-digest)
@@ -168,6 +169,12 @@ To follow [Go testing conventions](https://golang.org/pkg/cmd/go/internal/test/)
 1. Create tests.
 
 1. Run test suite, `./bin/test_unit`
+
+#### Linting
+
+To lint the code, run `./bin/lint`. It runs [golangci-lint](https://golangci-lint.run/) in Docker,
+using the configuration in `.golangci.yml`, and also covers the E2E tests. Arguments are passed on
+to `golangci-lint run`, so `./bin/lint --fix` applies automatic fixes. Lint must pass in CI.
 
 #### Integration testing
 

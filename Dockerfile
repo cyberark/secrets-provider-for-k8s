@@ -99,6 +99,8 @@ RUN apk update && apk upgrade --no-cache && \
     chmod 777 /conjur/status
 
 COPY --chown=secrets-provider:0 bin/run-time-scripts /usr/local/bin/
+# Exec probe scripts for standalone mode
+COPY --chown=secrets-provider:0 bin/run-time-scripts/check-*.sh /conjur/status/
 
 USER secrets-provider
 
@@ -166,6 +168,8 @@ RUN groupadd -r secrets-provider \
 
 COPY --from=secrets-provider-builder /opt/secrets-provider-for-k8s/secrets-provider /usr/local/bin/
 COPY --chown=secrets-provider:0 bin/run-time-scripts /usr/local/bin/
+# Exec probe scripts for standalone mode
+COPY --chown=secrets-provider:0 bin/run-time-scripts/check-*.sh /conjur/status/
 
 COPY LICENSE.md /licenses
 

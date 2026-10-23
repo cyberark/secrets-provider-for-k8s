@@ -2,8 +2,7 @@ package pushtofile
 
 import (
 	"fmt"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
-	"io"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"os"
 	"path"
 	"path/filepath"
@@ -59,9 +58,10 @@ func resolvedSecretSpecs(policyPathPrefix string, secretSpecs []filetemplates.Se
 }
 
 // PushToFile uses the configuration on a secret group to inject secrets into a template
-// and write the result to a file.
+// and write the result to a file. The file is always written, since no previous content
+// checksum is kept between calls.
 func (sg *SecretGroup) PushToFile(secrets []*filetemplates.Secret) (bool, error) {
-	return sg.pushToFileWithDeps(openFileAsWriteCloser, pushToWriter, secrets)
+	return sg.pushToFileWithDeps(openFileAsWriteCloser, checksumCache{}.pushToWriter, secrets)
 }
 
 func (sg *SecretGroup) pushToFileWithDeps(
@@ -203,7 +203,7 @@ func (sg *SecretGroup) validate() []error {
 			dummySecrets = append(dummySecrets, &filetemplates.Secret{Alias: secretSpec.Alias, Value: "REDACTED"})
 		}
 
-		_, err := pushToWriter(io.Discard, groupName, fileTemplate, dummySecrets)
+		_, err := renderTemplate(groupName, fileTemplate, dummySecrets)
 		if err != nil {
 			return []error{fmt.Errorf(
 				`unable to use file template for secret group %q: %s`,
@@ -467,7 +467,7 @@ func permStrToFileMode(perms string) (*os.FileMode, error) {
 			case validChars[bit]:
 				result += bitValues[bit] * multipliers[group]
 			case '-':
-				break
+				// Permission bit not set
 			default:
 				return nil, invalidFormatErr
 			}

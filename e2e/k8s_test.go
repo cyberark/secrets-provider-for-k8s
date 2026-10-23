@@ -181,7 +181,7 @@ func TestLargeDecodedVariableSecretProvidedK8s(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			command := []string{"sh", "-c", "printenv | grep VARIABLE_WITH_BASE64_SECRET"}
 
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 			assert.Contains(t, stdout.String(), ctx.Value(expectedKey).(string))
 
@@ -207,7 +207,7 @@ func TestMultiplePodsChangingPwdInbetweenSecretProvidedK8s(t *testing.T) {
 			command := []string{"sh", "-c", "printenv | grep TEST_SECRET"}
 
 			// verify initial secret
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 			assert.Contains(t, stdout.String(), "supersecret")
 
 			// scale and set secret to secret2
@@ -223,7 +223,7 @@ func TestMultiplePodsChangingPwdInbetweenSecretProvidedK8s(t *testing.T) {
 			ClearBuffer(&stdout, &stderr)
 
 			// verify new secret value in new pod
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 			assert.Contains(t, stdout.String(), "secret2")
 
 			// scale and set secret to secret3
@@ -242,7 +242,7 @@ func TestMultiplePodsChangingPwdInbetweenSecretProvidedK8s(t *testing.T) {
 				ClearBuffer(&stdout, &stderr)
 
 				// verify new secret value in new pods
-				cfg.Client().Resources(SecretsProviderNamespace()).ExecInPod(context.TODO(), SecretsProviderNamespace(), pod.Name, TestAppContainer, command, &stdout, &stderr)
+				_ = cfg.Client().Resources(SecretsProviderNamespace()).ExecInPod(context.TODO(), SecretsProviderNamespace(), pod.Name, TestAppContainer, command, &stdout, &stderr)
 				assert.Contains(t, stdout.String(), "secret3")
 			}
 
@@ -284,7 +284,7 @@ func TestHostNotInAppsSecretProvidedK8s(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			command := []string{"sh", "-c", "printenv | grep TEST_SECRET"}
 
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 			assert.Contains(t, stdout.String(), "supersecret")
 
@@ -314,7 +314,7 @@ func TestHostInRootPolicySecretProvidedK8s(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			command := []string{"sh", "-c", "printenv | grep TEST_SECRET"}
 
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 			assert.Contains(t, stdout.String(), "supersecret")
 
@@ -344,7 +344,7 @@ func TestHostWithApplicationIdentityInAnnotationsSecretProvidedK8s(t *testing.T)
 			var stdout, stderr bytes.Buffer
 			command := []string{"sh", "-c", "printenv | grep TEST_SECRET"}
 
-			RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
+			_ = RunCommandInSecretsProviderPod(cfg.Client(), SPLabelSelector, TestAppContainer, command, &stdout, &stderr)
 
 			assert.Contains(t, stdout.String(), "supersecret")
 

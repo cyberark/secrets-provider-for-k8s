@@ -3,7 +3,7 @@ package pushtofile
 import (
 	"context"
 	"fmt"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"os"
 	"testing"
 
@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func retrieve(variableIDs []string, ctx context.Context) (map[string][]byte, error) {
+func retrieve(ctx context.Context, variableIDs []string) (map[string][]byte, error) {
 	masterMap := make(map[string][]byte)
 	for _, id := range variableIDs {
 		masterMap[id] = []byte(fmt.Sprintf("value-%s", id))
@@ -19,11 +19,11 @@ func retrieve(variableIDs []string, ctx context.Context) (map[string][]byte, err
 	return masterMap, nil
 }
 
-func retrieveWith403(variableIDs []string, ctx context.Context) (map[string][]byte, error) {
+func retrieveWith403(ctx context.Context, variableIDs []string) (map[string][]byte, error) {
 	return nil, fmt.Errorf("403")
 }
 
-func retrieveWithGenericError(variableIDs []string, ctx context.Context) (map[string][]byte, error) {
+func retrieveWithGenericError(ctx context.Context, variableIDs []string) (map[string][]byte, error) {
 	return nil, fmt.Errorf("generic error")
 }
 
@@ -97,21 +97,21 @@ func TestNewProvider(t *testing.T) {
 func TestProvideWithDeps(t *testing.T) {
 	TestCases := []struct {
 		description     string
-		provider        fileProvider
+		provider        FileProvider
 		createFileName  string
 		sanitizeEnabled bool
-		assert          func(*testing.T, fileProvider, bool, error, *ClosableBuffer, pushToWriterSpy, openWriteCloserSpy)
+		assert          func(*testing.T, FileProvider, bool, error, *ClosableBuffer, pushToWriterSpy, openWriteCloserSpy)
 	}{
 		{
 			description: "happy path",
-			provider: fileProvider{
+			provider: FileProvider{
 				retrieveSecretsFunc: retrieve,
 				secretGroups:        secretGroups("/path/to/file"),
 			},
 			sanitizeEnabled: true,
 			assert: func(
 				t *testing.T,
-				p fileProvider,
+				p FileProvider,
 				updated bool,
 				err error,
 				closableBuf *ClosableBuffer,
@@ -127,14 +127,14 @@ func TestProvideWithDeps(t *testing.T) {
 		{
 			description:    "403 error",
 			createFileName: "path_to_file.yaml",
-			provider: fileProvider{
+			provider: FileProvider{
 				retrieveSecretsFunc: retrieveWith403,
 				secretGroups:        secretGroups("path_to_file.yaml"),
 			},
 			sanitizeEnabled: true,
 			assert: func(
 				t *testing.T,
-				p fileProvider,
+				p FileProvider,
 				updated bool,
 				err error,
 				closableBuf *ClosableBuffer,
@@ -150,14 +150,14 @@ func TestProvideWithDeps(t *testing.T) {
 		{
 			description:    "generic error",
 			createFileName: "path_to_file.yaml",
-			provider: fileProvider{
+			provider: FileProvider{
 				retrieveSecretsFunc: retrieveWithGenericError,
 				secretGroups:        secretGroups("path_to_file.yaml"),
 			},
 			sanitizeEnabled: true,
 			assert: func(
 				t *testing.T,
-				p fileProvider,
+				p FileProvider,
 				updated bool,
 				err error,
 				closableBuf *ClosableBuffer,
@@ -173,14 +173,14 @@ func TestProvideWithDeps(t *testing.T) {
 		{
 			description:    "403 error with sanitize disabled",
 			createFileName: "path_to_file.yaml",
-			provider: fileProvider{
+			provider: FileProvider{
 				retrieveSecretsFunc: retrieveWith403,
 				secretGroups:        secretGroups("path_to_file.yaml"),
 			},
 			sanitizeEnabled: false,
 			assert: func(
 				t *testing.T,
-				p fileProvider,
+				p FileProvider,
 				updated bool,
 				err error,
 				closableBuf *ClosableBuffer,

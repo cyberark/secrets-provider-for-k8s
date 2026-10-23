@@ -207,7 +207,7 @@ func LoadPolicy(client klient.Client, filename string) error {
 		return fmt.Errorf("failed to fetch cli pod. %v", err)
 	}
 
-	var dst string = "tmp/policy/" + fileName
+	dst := "tmp/policy/" + fileName
 	err = CopyFileIntoPod(client, pod.Name, ConjurNamespace(), ConjurCLIContainer, src, dst)
 	if err != nil {
 		return err

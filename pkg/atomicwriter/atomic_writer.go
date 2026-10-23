@@ -95,7 +95,10 @@ func (w *atomicWriter) Close() error {
 		log.Error(messages.CSPFK056E, w.tempFile.Name())
 		return err
 	}
-	w.tempFile.Close()
+	if err := w.tempFile.Close(); err != nil {
+		log.Error(messages.CSPFK056E, w.tempFile.Name())
+		return err
+	}
 
 	// Set the file permissions
 	err = w.os.chmod(w.tempFile.Name(), w.permissions)

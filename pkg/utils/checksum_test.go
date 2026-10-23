@@ -15,7 +15,7 @@ func TestChecksum(t *testing.T) {
 			"password: example-pass\n")
 		expected := "e218dd95515fe368b6befe4b39f381fb82391d4f11b690225f27c9fcfe60d78b"
 		t.Run("Happy Case for FileChecksum", func(t *testing.T) {
-			b:=bytes.NewBuffer(file)
+			b := bytes.NewBuffer(file)
 			checksum, err := FileChecksum(b)
 			encodedChecksum := hex.EncodeToString(checksum)
 			assert.Equal(t, expected, encodedChecksum)
@@ -27,7 +27,7 @@ func TestChecksum(t *testing.T) {
 			checksum1 := []byte("e218dd95515fe368b6befe4b39f381fb")
 			checksum2 := []byte("82391d4f11b690225f27c9fcfe60d78b")
 			prevChecksums[group] = checksum1
-			prevChecksums[group + "2"] = checksum2
+			prevChecksums[group+"2"] = checksum2
 			assert.False(t, ContentHasChanged(group, checksum1, prevChecksums))
 		})
 		t.Run("Change case for ContentHasChanged", func(t *testing.T) {
@@ -36,7 +36,7 @@ func TestChecksum(t *testing.T) {
 			checksum1 := []byte("e218dd95515fe368b6befe4b39f381fb")
 			checksum2 := []byte("82391d4f11b690225f27c9fcfe60d78b")
 			prevChecksums[group] = checksum1
-			prevChecksums[group + "2"] = checksum2
+			prevChecksums[group+"2"] = checksum2
 			assert.True(t, ContentHasChanged(group, []byte("abcddd95515fe368b6befe4b39f381fb"), prevChecksums))
 		})
 	})

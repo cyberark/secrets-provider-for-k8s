@@ -2,7 +2,7 @@ package pushtofile
 
 import (
 	"bytes"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,7 +18,7 @@ type pushToWriterTestCase struct {
 func (tc pushToWriterTestCase) Run(t *testing.T) {
 	t.Run(tc.description, func(t *testing.T) {
 		buf := new(bytes.Buffer)
-		_, err := pushToWriter(
+		_, err := checksumCache{}.pushToWriter(
 			buf,
 			"group path",
 			tc.template,
@@ -161,7 +161,8 @@ func Test_pushToWriter_contentChanges(t *testing.T) {
 		template := `{{secret "alias"}}`
 
 		buf := new(bytes.Buffer)
-		updated, err := pushToWriter(
+		checksums := checksumCache{}
+		updated, err := checksums.pushToWriter(
 			buf,
 			groupName,
 			template,
@@ -174,7 +175,7 @@ func Test_pushToWriter_contentChanges(t *testing.T) {
 		// Now clear the buffer and call pushToWriter again. Since the secret is the same,
 		// it should not update the buffer.
 		buf.Reset()
-		updated, err = pushToWriter(
+		updated, err = checksums.pushToWriter(
 			buf,
 			groupName,
 			template,
@@ -187,7 +188,7 @@ func Test_pushToWriter_contentChanges(t *testing.T) {
 
 		// Now change the secret and call pushToWriter again. This time, the buffer should
 		// be updated because the secret has changed.
-		updated, err = pushToWriter(
+		updated, err = checksums.pushToWriter(
 			buf,
 			groupName,
 			template,
@@ -200,7 +201,7 @@ func Test_pushToWriter_contentChanges(t *testing.T) {
 		// Repeat the test but this time change the template instead of the secret. The buffer should still
 		// be updated because the rendered output should be different.
 		buf.Reset()
-		updated, err = pushToWriter(
+		updated, err = checksums.pushToWriter(
 			buf,
 			groupName,
 			`- {{secret "alias"}}`,
@@ -210,4 +211,23 @@ func Test_pushToWriter_contentChanges(t *testing.T) {
 		assert.True(t, updated)
 		assert.Equal(t, "- secret changed", buf.String())
 	})
+}
+
+func Test_pushToWriter_checksumCachesAreIndependent(t *testing.T) {
+	secrets := []*filetemplates.Secret{{Alias: "alias", Value: "secret value"}}
+	template := `{{secret "alias"}}`
+	first, second := checksumCache{}, checksumCache{}
+
+	updated, err := first.pushToWriter(new(bytes.Buffer), "group", template, secrets)
+	assert.NoError(t, err)
+	assert.True(t, updated)
+
+	// Another provider pushing the same group content must still write its file
+	updated, err = second.pushToWriter(new(bytes.Buffer), "group", template, secrets)
+	assert.NoError(t, err)
+	assert.True(t, updated, "caches must not share checksums")
+
+	updated, err = first.pushToWriter(new(bytes.Buffer), "group", template, secrets)
+	assert.NoError(t, err)
+	assert.False(t, updated)
 }

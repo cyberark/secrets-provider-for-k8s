@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Security
 - Updated dependencies to address known CVEs.
 
+### Added
+- Standalone mode reports unhealthy on `/healthz` when a single provisioning attempt
+  runs for more than 10 minutes, or 10 times `CONJUR_HTTP_TIMEOUT` if that's longer,
+  so a stuck process gets restarted. Provisioning failures still only affect `/readyz`.
+- Standalone mode images include `/conjur/status/check-alive.sh` and
+  `/conjur/status/check-ready.sh` for exec probes, for clusters where the kubelet
+  can't reach the Pod's probe port. The Helm chart uses them when
+  `standalone.probes.type` is `exec`; `httpGet` remains the default.
+
 ### Changed
 - Charts and manifests updated to mount /tmp as needed for authn-k8s
 - Charts and manifests updated to use projected downwardAPI data by default
@@ -21,6 +30,27 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - V2 batch secret retrieval is now enabled based on conjur-api-go's capability
   registry instead of a local SaaS check, so support for Self-Hosted is decided
   in the SDK. (CNJR-13122)
+- On shutdown, sidecar and standalone modes cancel in-progress Kubernetes API requests
+  and wait up to 5 seconds for a secret refresh in progress to stop before exiting.
+
+### Fixed
+- Standalone mode no longer exits after a secret refresh failure. It keeps running
+  and reports not ready on `/readyz` until a later refresh succeeds.
+- Standalone mode now exits with a non-zero code when the HTTP server for the health
+  and readiness probes fails to start, instead of exiting successfully.
+- Sidecar and standalone modes now stop retrying and shut down promptly on SIGTERM,
+  instead of retrying until Kubernetes force-kills the container.
+- Simultaneous informer-triggered and periodic refreshes no longer share a retry counter,
+  so each refresh gets its full retry limit.
+- Secret files are no longer moved into place when closing the temporary file fails,
+  since its content may be incomplete.
+- The Helm chart now sets `SERVER_ADDRESS` from `standalone.probes.port` in
+  standalone mode. Previously the server always listened on `8080`, so probes
+  failed when the port was changed.
+- When removing keys deleted from a labeled K8s Secret's `conjur-map` fails, the
+  next refresh retries it. Previously the keys stayed in the Secret.
+- Standalone mode logs an error when the HTTP server for the probes stops
+  unexpectedly, and only logs readiness and health status when it changes.
 
 ## [1.11.1] - 2026-08-03
 

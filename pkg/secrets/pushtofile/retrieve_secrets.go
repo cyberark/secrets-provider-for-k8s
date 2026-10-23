@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
@@ -18,15 +18,15 @@ import (
 // map of [group name] to [a slice of secrets for the group]. Callers of this
 // function should decorate any errors with messages.CSPFK052E
 func FetchSecretsForGroups(
+	ctx context.Context,
 	depRetrieveSecrets conjur.RetrieveSecretsFunc,
 	secretGroups []*SecretGroup,
-	traceContext context.Context,
 ) (map[string][]*filetemplates.Secret, error) {
 	var err error
 	secretsByGroup := map[string][]*filetemplates.Secret{}
 
 	secretPaths := getAllPaths(secretGroups)
-	secretValueById, err := depRetrieveSecrets(secretPaths, traceContext)
+	secretValueById, err := depRetrieveSecrets(ctx, secretPaths)
 	if err != nil {
 		return nil, err
 	}

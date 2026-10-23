@@ -198,17 +198,25 @@ func TestWriterAtomicity(t *testing.T) {
 	initialContent := "initial content"
 
 	// First create the file with some test content
-	os.WriteFile(path, []byte(initialContent), 0644)
+	assert.NoError(t, os.WriteFile(path, []byte(initialContent), 0644))
 
 	// Create 2 writers for the same path
 	writer1 := NewAtomicWriter(path, 0600)
 	writer2 := NewAtomicWriter(path, 0644)
 
 	// Write different content to each writer
-	writer1.Write([]byte("writer 1 line 1\n"))
-	writer2.Write([]byte("writer 2 line 1\n"))
-	writer1.Write([]byte("writer 1 line 2\n"))
-	writer2.Write([]byte("writer 2 line 2\n"))
+	for _, w := range []struct {
+		writer  io.Writer
+		content string
+	}{
+		{writer1, "writer 1 line 1\n"},
+		{writer2, "writer 2 line 1\n"},
+		{writer1, "writer 1 line 2\n"},
+		{writer2, "writer 2 line 2\n"},
+	} {
+		_, err := w.writer.Write([]byte(w.content))
+		assert.NoError(t, err)
+	}
 
 	// Ensure the destination file hasn't changed
 	contents, err := os.ReadFile(path)

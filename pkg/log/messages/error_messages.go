@@ -137,6 +137,13 @@ const CSPFK089E string = "CSPFK089E Failed to render template for %s group in %s
 
 // Http server
 const CSPFK094E string = "CSPFK094E Failed to create HTTP server: %v"
+const CSPFK101E string = "CSPFK101E HTTP server for the health and readiness probes stopped: %v"
 
 // Namespace allowlist
 const CSPFK095E string = "CSPFK095E Invalid namespace '%s' in allowlist: must be a valid Kubernetes namespace name (DNS-1123 label)"
+
+// Shutdown
+const CSPFK099E string = "CSPFK099E Timed out after %s waiting for secret refresh to finish during shutdown"
+
+// Stall detection
+const CSPFK100E string = "CSPFK100E Secrets provisioning has been running for more than %s, marking Secrets Provider unhealthy"

@@ -25,7 +25,20 @@ type conjurClient interface {
 	InternalAuthenticate() ([]byte, error)
 }
 
-var newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+// newConjurClientFunc creates the conjur-api-go client used by the cloud
+// authenticators. Tests replace it to avoid real cloud credentials.
+type newConjurClientFunc func(cfg conjurapi.Config) (conjurClient, error)
+
+// newAuthnClientFunc creates the conjur-authn-k8s-client authenticator used by
+// the authn-k8s and authn-jwt authenticators. Tests replace it to avoid
+// authenticating against Conjur.
+type newAuthnClientFunc func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error)
+
+func newAuthnClient(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+	return authenticator.NewAuthenticatorWithAccessToken(cfg, at)
+}
+
+func newConjurClientFromConfig(cfg conjurapi.Config) (conjurClient, error) {
 	switch cfg.AuthnType {
 	case "iam":
 		return conjurapi.NewClientFromAWSCredentials(cfg, telemetryData)
@@ -38,12 +51,8 @@ var newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error)
 	}
 }
 
-var authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
-	return authenticator.NewAuthenticatorWithAccessToken(cfg, at)
-}
-
 // Helper to create the conjur-api-go client for a given authnType for iam, gcp, or azure.
-func createConjurClientForAuthenticator(authnURL, authnType string) (conjurClient, error) {
+func createConjurClientForAuthenticator(authnURL, authnType string, newClient newConjurClientFunc) (conjurClient, error) {
 	cfg := conjurapi.Config{
 		ApplianceURL:      os.Getenv("CONJUR_APPLIANCE_URL"),
 		Account:           os.Getenv("CONJUR_ACCOUNT"),
@@ -59,7 +68,7 @@ func createConjurClientForAuthenticator(authnURL, authnType string) (conjurClien
 		}
 		cfg.ServiceID = serviceID
 	}
-	client, err := newConjurClientFromConfig(cfg)
+	client, err := newClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %s", messages.CSPFK033E, err.Error())
 	}
@@ -122,21 +131,27 @@ func NewAuthenticator(customEnv EnvFunc) (ConjurAuthenticator, error) {
 	}
 }
 
-// K8sAuthenticator uses conjur-authn-k8s-client for authn-k8s
-type K8sAuthenticator struct {
+// authnClientAuthenticator gets an access token using conjur-authn-k8s-client.
+// It's shared by the authn-k8s and authn-jwt authenticators, which differ only
+// in the configuration they're given.
+type authnClientAuthenticator struct {
 	authnConfig config.Configuration
+	newAuthn    newAuthnClientFunc
 }
 
-func NewK8sAuthenticator(authnConfig config.Configuration) *K8sAuthenticator {
-	return &K8sAuthenticator{authnConfig: authnConfig}
+func newAuthnClientAuthenticator(authnConfig config.Configuration) authnClientAuthenticator {
+	return authnClientAuthenticator{
+		authnConfig: authnConfig,
+		newAuthn:    newAuthnClient,
+	}
 }
 
-func (a *K8sAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
+func (a *authnClientAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
 	accessToken, err := memory.NewAccessToken()
 	if err != nil {
 		return nil, fmt.Errorf("%s", messages.CSPFK001E)
 	}
-	authn, err := authnNewWithAccessToken(a.authnConfig, accessToken)
+	authn, err := a.newAuthn(a.authnConfig, accessToken)
 	if err != nil {
 		return nil, fmt.Errorf("%s", messages.CSPFK009E)
 	}
@@ -147,66 +162,67 @@ func (a *K8sAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s", messages.CSPFK002E)
 	}
+
 	result := make([]byte, len(tokenData))
 	copy(result, tokenData)
-	defer authn.GetAccessToken().Delete()
+	defer func() { _ = authn.GetAccessToken().Delete() }()
 	for i := range tokenData {
 		tokenData[i] = 0
 	}
 
 	return result, nil
+}
+
+// K8sAuthenticator uses conjur-authn-k8s-client for authn-k8s
+type K8sAuthenticator struct {
+	authnClientAuthenticator
+}
+
+func NewK8sAuthenticator(authnConfig config.Configuration) *K8sAuthenticator {
+	return &K8sAuthenticator{newAuthnClientAuthenticator(authnConfig)}
 }
 
 // JwtAuthenticator uses conjur-authn-k8s-client for authn-jwt
 type JwtAuthenticator struct {
-	authnConfig config.Configuration
+	authnClientAuthenticator
 }
 
 func NewJwtAuthenticator(authnConfig config.Configuration) *JwtAuthenticator {
-	return &JwtAuthenticator{authnConfig: authnConfig}
+	return &JwtAuthenticator{newAuthnClientAuthenticator(authnConfig)}
 }
 
-func (a *JwtAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
-	accessToken, err := memory.NewAccessToken()
-	if err != nil {
-		return nil, fmt.Errorf("%s", messages.CSPFK001E)
-	}
-	authn, err := authnNewWithAccessToken(a.authnConfig, accessToken)
-	if err != nil {
-		return nil, fmt.Errorf("%s", messages.CSPFK009E)
-	}
-	if err := authn.AuthenticateWithContext(ctx); err != nil {
-		return nil, fmt.Errorf("%s", messages.CSPFK010E)
-	}
-	tokenData, err := authn.GetAccessToken().Read()
-	if err != nil {
-		return nil, fmt.Errorf("%s", messages.CSPFK002E)
-	}
-
-	result := make([]byte, len(tokenData))
-	copy(result, tokenData)
-	defer authn.GetAccessToken().Delete()
-	for i := range tokenData {
-		tokenData[i] = 0
-	}
-
-	return result, nil
+// cloudAuthenticator gets an access token using a conjur-api-go client that
+// authenticates with cloud provider credentials. It's shared by the authn-iam,
+// authn-azure and authn-gcp authenticators.
+type cloudAuthenticator struct {
+	authnURL  string
+	authnType string
+	newClient newConjurClientFunc
 }
 
-type IamAuthenticator struct {
-	authnURL string
+func newCloudAuthenticator(authnURL, authnType string) cloudAuthenticator {
+	return cloudAuthenticator{
+		authnURL:  authnURL,
+		authnType: authnType,
+		newClient: newConjurClientFromConfig,
+	}
 }
 
-func NewIamAuthenticator(authnURL string) *IamAuthenticator {
-	return &IamAuthenticator{authnURL: authnURL}
-}
-
-func (a *IamAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
-	client, err := createConjurClientForAuthenticator(a.authnURL, "iam")
+func (a *cloudAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
+	client, err := createConjurClientForAuthenticator(a.authnURL, a.authnType, a.newClient)
 	if err != nil {
 		return nil, err
 	}
 	return readToken(client)
+}
+
+// IamAuthenticator authenticates with authn-iam using AWS credentials
+type IamAuthenticator struct {
+	cloudAuthenticator
+}
+
+func NewIamAuthenticator(authnURL string) *IamAuthenticator {
+	return &IamAuthenticator{newCloudAuthenticator(authnURL, "iam")}
 }
 
 func readToken(client conjurClient) ([]byte, error) {
@@ -217,34 +233,20 @@ func readToken(client conjurClient) ([]byte, error) {
 	return token, nil
 }
 
+// AzureAuthenticator authenticates with authn-azure using Azure credentials
 type AzureAuthenticator struct {
-	authnURL string
+	cloudAuthenticator
 }
 
 func NewAzureAuthenticator(authnURL string) *AzureAuthenticator {
-	return &AzureAuthenticator{authnURL: authnURL}
+	return &AzureAuthenticator{newCloudAuthenticator(authnURL, "azure")}
 }
 
-func (a *AzureAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
-	client, err := createConjurClientForAuthenticator(a.authnURL, "azure")
-	if err != nil {
-		return nil, err
-	}
-	return readToken(client)
-}
-
+// GcpAuthenticator authenticates with authn-gcp using GCP credentials
 type GcpAuthenticator struct {
-	authnURL string
+	cloudAuthenticator
 }
 
 func NewGcpAuthenticator(authnURL string) *GcpAuthenticator {
-	return &GcpAuthenticator{authnURL: authnURL}
-}
-
-func (a *GcpAuthenticator) GetAccessToken(ctx context.Context) ([]byte, error) {
-	client, err := createConjurClientForAuthenticator(a.authnURL, "gcp")
-	if err != nil {
-		return nil, err
-	}
-	return readToken(client)
+	return &GcpAuthenticator{newCloudAuthenticator(authnURL, "gcp")}
 }

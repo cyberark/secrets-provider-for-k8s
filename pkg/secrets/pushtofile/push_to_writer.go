@@ -3,7 +3,7 @@ package pushtofile
 import (
 	"bytes"
 	"fmt"
-	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/file_templates"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/filetemplates"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/utils"
 	"io"
 	"os"
@@ -30,10 +30,11 @@ type openWriteCloserFunc func(
 	permissions os.FileMode,
 ) (io.WriteCloser, error)
 
-// prevFileChecksums maps a secret group name to a sha256 checksum of the
+// checksumCache maps a secret group name to a sha256 checksum of the
 // corresponding secret file content. This is used to detect changes in
-// secret file content.
-var prevFileChecksums = map[string]utils.Checksum{}
+// secret file content, so unchanged files aren't rewritten. Each file provider
+// has its own cache.
+type checksumCache map[string]utils.Checksum
 
 // openFileAsWriteCloser opens a file to write-to with some permissions.
 func openFileAsWriteCloser(path string, permissions os.FileMode) (io.WriteCloser, error) {
@@ -58,13 +59,28 @@ func openFileAsWriteCloser(path string, permissions os.FileMode) (io.WriteCloser
 }
 
 // pushToWriter takes a (group's) path, template and secrets, and processes the template
-// to generate text content that is pushed to a writer. push-to-file wraps around this.
-func pushToWriter(
+// to generate text content that is pushed to a writer, unless the content is unchanged
+// since the last push for the group. push-to-file wraps around this.
+func (c checksumCache) pushToWriter(
 	writer io.Writer,
 	groupName string,
 	groupTemplate string,
 	groupSecrets []*filetemplates.Secret,
 ) (bool, error) {
+	fileContent, err := renderTemplate(groupName, groupTemplate, groupSecrets)
+	if err != nil {
+		return false, err
+	}
+
+	return c.writeContent(writer, fileContent, groupName)
+}
+
+// renderTemplate renders a group's template with the given secrets.
+func renderTemplate(
+	groupName string,
+	groupTemplate string,
+	groupSecrets []*filetemplates.Secret,
+) (*bytes.Buffer, error) {
 	secretsMap := map[string]*filetemplates.Secret{}
 	for _, s := range groupSecrets {
 		secretsMap[s.Alias] = s
@@ -72,7 +88,7 @@ func pushToWriter(
 
 	tpl, err := filetemplates.GetTemplate(groupName, secretsMap).Parse(groupTemplate)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	// Render the secret file content
@@ -80,25 +96,15 @@ func pushToWriter(
 		SecretsArray: groupSecrets,
 		SecretsMap:   secretsMap,
 	}
-	fileContent, err := filetemplates.RenderFile(tpl, tplData)
-	if err != nil {
-		return false, err
-	}
-
-	return writeContent(writer, fileContent, groupName)
+	return filetemplates.RenderFile(tpl, tplData)
 }
 
-func writeContent(writer io.Writer, fileContent *bytes.Buffer, groupName string) (bool, error) {
-	if writer == io.Discard {
-		_, err := writer.Write(fileContent.Bytes())
-		return false, err
-	}
-
+func (c checksumCache) writeContent(writer io.Writer, fileContent *bytes.Buffer, groupName string) (bool, error) {
 	// Calculate a sha256 checksum on the content
 	checksum, _ := utils.FileChecksum(fileContent)
 
 	// If file contents haven't changed, don't rewrite the file
-	if !utils.ContentHasChanged(groupName, checksum, prevFileChecksums) {
+	if !utils.ContentHasChanged(groupName, checksum, c) {
 		log.Info(messages.CSPFK018I)
 		return false, nil
 	}
@@ -107,7 +113,7 @@ func writeContent(writer io.Writer, fileContent *bytes.Buffer, groupName string)
 	if _, err := writer.Write(fileContent.Bytes()); err != nil {
 		return false, err
 	}
-	prevFileChecksums[groupName] = checksum
+	c[groupName] = checksum
 
 	return true, nil
 }

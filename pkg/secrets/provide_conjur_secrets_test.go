@@ -7,15 +7,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"syscall"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	logger "github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/log/messages"
-	k8sinformer "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_informer"
-	k8sSecretsStorage "github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8s_secrets_storage"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/config"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8sinformer"
+	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/k8ssecretsstorage"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/secrets/pushtofile"
 	"github.com/cyberark/secrets-provider-for-k8s/pkg/server"
 	"github.com/stretchr/testify/assert"
@@ -33,7 +34,7 @@ const (
 // call count state, so that test cases don't interfere with one another.
 type mockProvider struct {
 	calledCount          int
-	callLatencyMsecs     time.Duration
+	callLatencyMsecs     int
 	injectFailure        bool
 	failOnCountN         int
 	injectInitialFailure bool
@@ -41,7 +42,7 @@ type mockProvider struct {
 	targetsUpdated       bool
 }
 
-func (m *mockProvider) provide() (bool, error) {
+func (m *mockProvider) provide(_ context.Context) (bool, error) {
 	m.calledCount++
 	switch {
 	case m.injectFailure && (m.calledCount >= m.failOnCountN):
@@ -49,7 +50,7 @@ func (m *mockProvider) provide() (bool, error) {
 	case m.injectInitialFailure && (m.calledCount < m.failUntilCountN):
 		return m.targetsUpdated, errors.New("Failed to Provide")
 	case m.callLatencyMsecs > 0:
-		time.Sleep(m.callLatencyMsecs * time.Millisecond)
+		time.Sleep(time.Duration(m.callLatencyMsecs) * time.Millisecond)
 	}
 	return m.targetsUpdated, nil
 }
@@ -82,7 +83,7 @@ func eventualProviderTargetsUpdated(failUntilCountN int) *mockProvider {
 	}
 }
 
-func slowProvider(latencyMsecs time.Duration) *mockProvider {
+func slowProvider(latencyMsecs int) *mockProvider {
 	return &mockProvider{callLatencyMsecs: latencyMsecs}
 }
 func goodAtFirstThenBadProvider(failOnCountN int) *mockProvider {
@@ -146,7 +147,7 @@ func TestRetryableSecretProvider(t *testing.T) {
 			)
 
 			start := time.Now()
-			updated, err := retryableProvider()
+			updated, err := retryableProvider(t.Context())
 			duration := time.Since(start)
 
 			logMessages := logBuffer.String()
@@ -154,7 +155,7 @@ func TestRetryableSecretProvider(t *testing.T) {
 			case "count":
 				assert.NotNil(t, err)
 				assert.Contains(t, logMessages,
-					fmt.Sprintf("CSPFK040E Retrying"))
+					"CSPFK040E Retrying")
 				assert.Contains(t, logMessages,
 					fmt.Sprintf("(attempt %d of %d)", tc.limit, tc.limit))
 			case "interval":
@@ -186,7 +187,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 			10*time.Millisecond, 5, provider.provide, onRetry,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.NoError(t, err)
 		assert.Equal(t, 2, onRetryCalls, "onRetry should be called twice (before 2nd and 3rd attempt)")
 		assert.Error(t, lastOnRetryErr)
@@ -207,7 +208,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 			10*time.Millisecond, 3, provider.provide, onRetry,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.Error(t, err)
 		assert.Equal(t, 3, onRetryCalls, "onRetry should be called 3 times (before each retry)")
 	})
@@ -223,7 +224,7 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 			10*time.Millisecond, 3, provider.provide, onRetry,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.NoError(t, err)
 		assert.Equal(t, 0, onRetryCalls, "onRetry should not be called when provider succeeds immediately")
 	})
@@ -234,15 +235,25 @@ func TestRetryableSecretProviderOnRetry(t *testing.T) {
 			10*time.Millisecond, 5, provider.provide, nil,
 		)
 
-		_, err := retryableProvider()
+		_, err := retryableProvider(t.Context())
 		assert.NoError(t, err)
 	})
 }
 
-func TestRunSecretsProvider(t *testing.T) {
+// newTestRunner returns a Runner for provide and status that reports readiness
+// to httpServer, unless it's nil.
+func newTestRunner(provide ProviderFunc, status StatusUpdater, httpServer *server.Server) *Runner {
+	runner := &Runner{Provider: Provider{Provide: provide}, Status: status}
+	if httpServer != nil {
+		runner.Readiness = httpServer
+	}
+	return runner
+}
+
+func TestRunnerRun(t *testing.T) {
 	testCases := []struct {
 		description    string
-		mode           string
+		mode           config.ContainerMode
 		interval       time.Duration
 		testTime       time.Duration // total test time for all tests must be less than 3m
 		expectedCount  int
@@ -254,7 +265,7 @@ func TestRunSecretsProvider(t *testing.T) {
 	}{
 		{
 			description:    "init container, happy path",
-			mode:           "init",
+			mode:           config.ContainerModeInit,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -265,7 +276,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "sidecar container, happy path, no targets updated",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -276,7 +287,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "standalone container, happy path, no targets updated",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -287,7 +298,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "sidecar container, happy path, targets updated",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -299,7 +310,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "standalone container, happy path, targets updated",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+atomicWriteDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -311,7 +322,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "sidecar with zero duration",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(0) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -322,7 +333,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "application mode, happy path",
-			mode:           "application",
+			mode:           config.ContainerModeApplication,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectProvided: true,
@@ -336,7 +347,7 @@ func TestRunSecretsProvider(t *testing.T) {
 			// Note the ticker is started after the first provideSecrets call so
 			// that delay is added to the duration
 			description:    "sidecar with slow provider",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(650+providerDelayMsecs) * time.Millisecond,
 			expectedCount:  7,
@@ -351,7 +362,7 @@ func TestRunSecretsProvider(t *testing.T) {
 			// slower receiver. Secrets Provider is expected to be called every largeProviderDelayMsecs
 			// The first timer tick is delayed by duration so that is added to the test time.
 			description:    "sidecar with duration less than fetch time",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(3250+10) * time.Millisecond,
 			expectedCount:  7,
@@ -362,7 +373,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "badProvider for init container",
-			mode:           "init",
+			mode:           config.ContainerModeInit,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -373,7 +384,7 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "badProvider for sidecar",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(250) * time.Millisecond,
 			expectedCount:  1,
@@ -384,18 +395,29 @@ func TestRunSecretsProvider(t *testing.T) {
 		},
 		{
 			description:    "badProvider for standalone container",
-			mode:           "standalone",
+			mode:           config.ContainerModeStandalone,
 			interval:       time.Duration(100) * time.Millisecond,
-			testTime:       time.Duration(250) * time.Millisecond,
-			expectedCount:  2, // In standalone mode, the provider is called once at the beginning and once more after the first failure when it retries, then it fails
+			testTime:       time.Duration(350) * time.Millisecond,
+			expectedCount:  4, // In standalone mode, failures don't stop the provider: initial call plus refreshes at 100ms, 200ms and 300ms
 			expectProvided: false,
 			expectUpdated:  false,
 			provider:       badProvider(),
-			assertOn:       "success", // The error will be reset to nil in standalone mode so that the provider continues to be retried
+			assertOn:       "success", // Errors are reset to nil in standalone mode so the provider keeps running until told to quit
+		},
+		{
+			description:    "goodAtFirstThenBadProvider for standalone container",
+			mode:           config.ContainerModeStandalone,
+			interval:       time.Duration(100) * time.Millisecond,
+			testTime:       time.Duration(350) * time.Millisecond,
+			expectedCount:  4, // Keeps refreshing after the first refresh failure instead of exiting
+			expectProvided: true,
+			expectUpdated:  false,
+			provider:       goodAtFirstThenBadProvider(2),
+			assertOn:       "success",
 		},
 		{
 			description:    "goodAtFirstThenBadProvider for sidecar",
-			mode:           "sidecar",
+			mode:           config.ContainerModeSidecar,
 			interval:       time.Duration(100) * time.Millisecond,
 			testTime:       time.Duration(350) * time.Millisecond,
 			expectedCount:  1,
@@ -417,17 +439,16 @@ func TestRunSecretsProvider(t *testing.T) {
 			fileUpdater := updater.fileUpdater
 
 			// Construct a secret provider function
-			var providerQuit = make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			refreshConfig := ProviderRefreshConfig{
 				Mode:                  tc.mode,
-				RunOnce:               tc.mode != "sidecar" && tc.mode != "standalone",
 				SecretRefreshInterval: tc.interval,
-				ProviderQuit:          providerQuit,
 			}
 
 			// Create HTTP server for standalone mode
 			var httpServer *server.Server
-			if tc.mode == "standalone" {
+			if tc.mode == config.ContainerModeStandalone {
 				var err2 error
 				httpServer, err2 = server.NewServer("127.0.0.1:0")
 				assert.NoError(t, err2)
@@ -442,15 +463,15 @@ func TestRunSecretsProvider(t *testing.T) {
 			// Run the secrets provider
 			testError := make(chan error)
 			go func() {
-				err := RunSecretsProvider(refreshConfig, tc.provider.provide, fileUpdater, httpServer)
+				err := newTestRunner(tc.provider.provide, fileUpdater, httpServer).Run(ctx, refreshConfig)
 				testError <- err
 			}()
 			select {
 			case err = <-testError:
-				break
 			case <-time.After(tc.testTime):
-				providerQuit <- struct{}{}
-				break
+				cancel()
+				// Wait for shutdown so the provider count can't change while it's checked
+				err = <-testError
 			}
 
 			// Check results
@@ -483,72 +504,49 @@ func TestRunSecretsProvider(t *testing.T) {
 	}
 }
 
-// TestRunSecretsProviderSidecarWithSignalHandling tests the signal handling code path
-// for sidecar mode with no periodic refresh and no informer.
-//
-// NOTE: This test cannot fully validate the deadlock fix because:
-//   - Go's deadlock detector only triggers when ALL goroutines in the program are blocked
-//   - In unit tests, the test runner goroutine remains active, preventing deadlock detection
-//   - The actual deadlock was only reproducible in production where RunSecretsProvider
-//     runs as the only active goroutine in main()
-//
-// This test validates:
-// - The signal handler is properly registered and responds to OS signals
-// - The container stays running (blocks) until signaled
-// - Graceful shutdown occurs when receiving SIGTERM/SIGINT
-func TestRunSecretsProviderSidecarWithSignalHandling(t *testing.T) {
+// TestRunnerRunSidecarBlocksUntilCancelled tests sidecar mode with no
+// periodic refresh and no informer. The container must keep running until the
+// context is cancelled (the entrypoint cancels it on SIGTERM/SIGINT).
+func TestRunnerRunSidecarBlocksUntilCancelled(t *testing.T) {
 	provider := goodProvider()
 	updater, err := newTestStatusUpdater(injectErrs{})
 	require.NoError(t, err)
 	defer updater.cleanup()
 
-	providerQuit := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
-		Mode:                  "sidecar",
-		RunOnce:               false,
-		SecretRefreshInterval: time.Duration(0), // No periodic refresh
-		ProviderQuit:          providerQuit,
-		InformerEvents:        nil, // No informer - triggers signal handler code path
+		Mode:                  config.ContainerModeSidecar,
+		SecretRefreshInterval: time.Duration(0), // No periodic refresh, and no informer events
 	}
 
 	// Run the secrets provider in a goroutine
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(refreshConfig, provider.provide, updater.fileUpdater, nil)
+		done <- newTestRunner(provider.provide, updater.fileUpdater, nil).Run(ctx, refreshConfig)
 	}()
 
-	// Give it time to complete initial provision and reach the signal handling block
-	time.Sleep(200 * time.Millisecond)
-
-	// Verify the provider is still running (blocking on signal handler)
+	// Give it time to complete initial provision, then verify it's still running
 	select {
-	case <-done:
-		t.Fatal("RunSecretsProvider exited unexpectedly - should be blocking on signal handler")
-	case <-time.After(100 * time.Millisecond):
-		// Good - it's blocking as expected
+	case err := <-done:
+		t.Fatalf("Run exited unexpectedly - should block until cancelled: %v", err)
+	case <-time.After(300 * time.Millisecond):
 	}
 
-	// Verify initial provision completed
-	assert.Equal(t, 1, provider.count(), "Provider should be called once initially")
-	assert.FileExists(t, updater.fileUpdater.providedFile)
-
-	// Send SIGTERM to trigger graceful shutdown
-	// Note: We send to current process; the signal handler in the goroutine will receive it
-	proc, err := os.FindProcess(os.Getpid())
-	require.NoError(t, err)
-	err = proc.Signal(syscall.SIGTERM)
-	require.NoError(t, err)
-
-	// Wait for graceful shutdown
+	cancel()
 	select {
 	case err := <-done:
 		assert.NoError(t, err, "Should shut down gracefully without error")
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunSecretsProvider did not respond to SIGTERM within timeout")
+		t.Fatal("Run did not return after cancellation")
 	}
+
+	// Verify initial provision completed (checked after shutdown to avoid a data race)
+	assert.Equal(t, 1, provider.count(), "Provider should be called once initially")
+	assert.FileExists(t, updater.fileUpdater.providedFile)
 }
 
-func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
+func TestRunnerRunStandaloneHealthEndpoints(t *testing.T) {
 	provider := goodProvider()
 	updater, err := newTestStatusUpdater(injectErrs{})
 	require.NoError(t, err)
@@ -566,16 +564,16 @@ func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
 
 	serverAddress := httpServer.Address()
 
-	providerQuit := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
-		Mode:                  "standalone",
+		Mode:                  config.ContainerModeStandalone,
 		SecretRefreshInterval: 0,
-		ProviderQuit:          providerQuit,
 	}
 
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(refreshConfig, provider.provide, updater.fileUpdater, httpServer)
+		done <- newTestRunner(provider.provide, updater.fileUpdater, httpServer).Run(ctx, refreshConfig)
 	}()
 
 	baseURL := "http://" + serverAddress
@@ -599,18 +597,18 @@ func TestRunSecretsProviderStandaloneHealthEndpoints(t *testing.T) {
 		return resp.StatusCode == http.StatusOK
 	}, 2*time.Second, 20*time.Millisecond)
 
-	providerQuit <- struct{}{}
+	cancel()
 	select {
 	case runErr := <-done:
 		assert.NoError(t, runErr)
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunSecretsProvider did not stop within timeout")
+		t.Fatal("Run did not stop within timeout")
 	}
 }
 
-func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *testing.T) {
+func TestRunnerRunStandaloneReadinessRecoversAfterInitialFailure(t *testing.T) {
 	providerCallCount := 0
-	provider := func() (bool, error) {
+	provider := func(context.Context) (bool, error) {
 		providerCallCount++
 		if providerCallCount == 1 {
 			return false, errors.New("Failed to Provide")
@@ -631,16 +629,16 @@ func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *tes
 		_ = httpServer.Shutdown(ctx)
 	}()
 
-	providerQuit := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	refreshConfig := ProviderRefreshConfig{
-		Mode:                  "standalone",
+		Mode:                  config.ContainerModeStandalone,
 		SecretRefreshInterval: 300 * time.Millisecond,
-		ProviderQuit:          providerQuit,
 	}
 
 	done := make(chan error, 1)
 	go func() {
-		done <- RunSecretsProvider(refreshConfig, provider, updater.fileUpdater, httpServer)
+		done <- newTestRunner(provider, updater.fileUpdater, httpServer).Run(ctx, refreshConfig)
 	}()
 
 	baseURL := "http://" + httpServer.Address()
@@ -672,18 +670,18 @@ func TestRunSecretsProviderStandaloneReadinessRecoversAfterInitialFailure(t *tes
 		return resp.StatusCode == http.StatusOK
 	}, 1*time.Second, 50*time.Millisecond, "readyz should return 200 after recovery")
 
-	providerQuit <- struct{}{}
+	cancel()
 	select {
 	case runErr := <-done:
 		assert.NoError(t, runErr)
 	case <-time.After(3 * time.Second):
-		t.Fatal("RunSecretsProvider did not stop within timeout")
+		t.Fatal("Run did not stop within timeout")
 	}
 }
 
 func TestNewProviderForType(t *testing.T) {
 	t.Run("Returns error for unknown provider type", func(t *testing.T) {
-		_, err := NewProviderForType(t.Context(), nil, ProviderConfig{
+		_, err := NewProviderForType(nil, ProviderConfig{
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "unknown_type",
 			},
@@ -693,25 +691,27 @@ func TestNewProviderForType(t *testing.T) {
 	})
 
 	t.Run("Returns file provider for 'file' type", func(t *testing.T) {
-		provider, err := NewProviderForType(t.Context(), nil, ProviderConfig{
+		provider, err := NewProviderForType(nil, ProviderConfig{
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "file",
 			},
 			P2FProviderConfig: pushtofile.P2FProviderConfig{},
 		})
 		require.Nil(t, err)
-		assert.NotNil(t, provider)
+		assert.NotNil(t, provider.Provide)
+		assert.Nil(t, provider.Cleaner)
 	})
 
 	t.Run("Returns k8s provider for 'k8s_secrets' type", func(t *testing.T) {
-		provider, err := NewProviderForType(t.Context(), nil, ProviderConfig{
+		provider, err := NewProviderForType(nil, ProviderConfig{
 			CommonProviderConfig: CommonProviderConfig{
 				StoreType: "k8s_secrets",
 			},
-			K8sProviderConfig: k8sSecretsStorage.K8sProviderConfig{},
+			K8sProviderConfig: k8ssecretsstorage.K8sProviderConfig{},
 		})
 		require.Nil(t, err)
-		assert.NotNil(t, provider)
+		assert.NotNil(t, provider.Provide)
+		assert.NotNil(t, provider.Cleaner)
 	})
 }
 
@@ -766,15 +766,18 @@ func TestInformerTriggeredProviderBatching(t *testing.T) {
 
 			// Setup informer
 			eventsChan := make(chan k8sinformer.SecretEvent, 100)
-			periodicQuit := make(chan struct{})
-			periodicError := make(chan error, 1)
-			config := informerConfig{
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cfg := informerConfig{
 				informerEvents: eventsChan,
-				periodicQuit:   periodicQuit,
-				periodicError:  periodicError,
+				errors:         make(chan error, 1),
 				onSetReady:     func(error) {},
 			}
-			go informerTriggeredProvider(mockProv.provide, config, updater.fileUpdater)
+			stopped := make(chan struct{})
+			go func() {
+				informerTriggeredProvider(ctx, mockProv.provide, cfg, updater.fileUpdater)
+				close(stopped)
+			}()
 
 			eventIndex := 0
 			for batchIdx, batchSize := range tt.batches {
@@ -802,7 +805,8 @@ func TestInformerTriggeredProviderBatching(t *testing.T) {
 			time.Sleep(informerDebounceDelay + (20 * time.Millisecond))
 
 			// Cleanup
-			close(periodicQuit)
+			cancel()
+			<-stopped
 
 			// Verify results
 			assert.Equal(t, tt.expectedCallCount, mockProv.count())
@@ -817,4 +821,396 @@ func TestInformerTriggeredProviderBatching(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWaitForQuitOrError(t *testing.T) {
+	refreshErr := errors.New("Failed to Provide")
+
+	t.Run("cancellation returns nil", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		assert.NoError(t, waitForQuitOrError(ctx, config.ContainerModeSidecar, make(chan error)))
+	})
+
+	t.Run("sidecar returns first error", func(t *testing.T) {
+		errs := make(chan error, 1)
+		errs <- refreshErr
+		assert.Equal(t, refreshErr, waitForQuitOrError(t.Context(), config.ContainerModeSidecar, errs))
+	})
+
+	t.Run("standalone ignores errors until cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		errs := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- waitForQuitOrError(ctx, config.ContainerModeStandalone, errs) }()
+
+		// Unbuffered sends only complete once the loop has received them,
+		// proving it's still running after each error
+		errs <- refreshErr
+		errs <- refreshErr
+		cancel()
+
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(time.Second):
+			t.Fatal("waitForQuitOrError did not return after cancellation")
+		}
+	})
+}
+
+type mockK8sSecretsCleaner struct {
+	removedKeys  map[string][]string
+	cleanupCalls chan map[string][]string
+}
+
+func (m *mockK8sSecretsCleaner) ProvideWithCleanup(_ context.Context, keysToRemove map[string][]string) (bool, error) {
+	m.cleanupCalls <- keysToRemove
+	return false, nil
+}
+
+func (m *mockK8sSecretsCleaner) GetRemovedKeys(_, _ *v1.Secret) map[string][]string {
+	return m.removedKeys
+}
+
+func (m *mockK8sSecretsCleaner) MergeReAddedKeys(keysToRemoveCumulative map[string][]string, _, _ *v1.Secret) map[string][]string {
+	return keysToRemoveCumulative
+}
+
+func TestInformerTriggeredProviderCleansUpRemovedKeys(t *testing.T) {
+	mockProv := goodProvider()
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	cleaner := &mockK8sSecretsCleaner{
+		removedKeys:  map[string][]string{"test-namespace/secret": {"removed-key"}},
+		cleanupCalls: make(chan map[string][]string, 1),
+	}
+	eventsChan := make(chan k8sinformer.SecretEvent, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := informerConfig{
+		informerEvents: eventsChan,
+		cleaner:        cleaner,
+		errors:         make(chan error, 1),
+		onSetReady:     func(error) {},
+	}
+	stopped := make(chan struct{})
+	go func() {
+		informerTriggeredProvider(ctx, mockProv.provide, cfg, updater.fileUpdater)
+		close(stopped)
+	}()
+
+	eventsChan <- k8sinformer.SecretEvent{
+		Secret:    &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "test-namespace"}},
+		OldSecret: &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "test-namespace"}},
+		EventType: k8sinformer.SecretEventTypeUpdate,
+	}
+
+	select {
+	case keys := <-cleaner.cleanupCalls:
+		assert.Equal(t, cleaner.removedKeys, keys)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ProvideWithCleanup was not called for an update event with removed keys")
+	}
+
+	cancel()
+	<-stopped
+	assert.Equal(t, 0, mockProv.count(), "Provider should not be called when cleanup handles the update")
+}
+
+func TestRunnerRunWaitsForRefreshToFinish(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	// The first call is the initial provision. The second is a periodic refresh
+	// that's still running when the context is cancelled.
+	refreshStarted := make(chan struct{})
+	var calls, finished atomic.Int32
+	provider := func(context.Context) (bool, error) {
+		if calls.Add(1) == 2 {
+			close(refreshStarted)
+			time.Sleep(200 * time.Millisecond)
+			finished.Add(1)
+		}
+		return false, nil
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- newTestRunner(provider, updater.fileUpdater, nil).Run(ctx, ProviderRefreshConfig{
+			Mode:                  config.ContainerModeSidecar,
+			SecretRefreshInterval: 50 * time.Millisecond,
+		})
+	}()
+
+	<-refreshStarted
+	cancel()
+	require.NoError(t, <-done)
+	assert.Equal(t, int32(1), finished.Load(), "in-flight refresh should finish before Run returns")
+	assert.Equal(t, int32(2), calls.Load(), "no refresh should start after cancellation")
+}
+
+func TestRetryableSecretProviderStopsOnCancel(t *testing.T) {
+	var errBuffer bytes.Buffer
+	origErrorLogger := logger.ErrorLogger
+	logger.ErrorLogger = log.New(&errBuffer, "", 0)
+	defer func() { logger.ErrorLogger = origErrorLogger }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	retryableProvider := RetryableSecretProvider(
+		10*time.Millisecond, -1, badProvider().provide, nil,
+	)
+
+	time.AfterFunc(50*time.Millisecond, cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := retryableProvider(ctx)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+		assert.NotContains(t, errBuffer.String(), "CSPFK038E", "cancellation is not exhausted retries")
+	case <-time.After(2 * time.Second):
+		t.Fatal("unlimited retries did not stop after cancellation")
+	}
+}
+
+func TestRetryableSecretProviderConcurrentCalls(t *testing.T) {
+	// Each call should get its own retry budget: 1 attempt + 2 retries
+	var attempts atomic.Int32
+	alwaysFails := func(context.Context) (bool, error) {
+		attempts.Add(1)
+		return false, errors.New("Failed to Provide")
+	}
+	retryableProvider := RetryableSecretProvider(
+		10*time.Millisecond, 2, alwaysFails, nil,
+	)
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			_, err := retryableProvider(t.Context())
+			assert.Error(t, err)
+		})
+	}
+	wg.Wait()
+
+	assert.Equal(t, int32(6), attempts.Load())
+}
+
+func TestRunnerRunShutdownDuringInitialRetries(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- newTestRunner(badProvider().provide, updater.fileUpdater, nil).Run(ctx, ProviderRefreshConfig{
+			Mode:                  config.ContainerModeStandalone,
+			SecretRefreshInterval: time.Minute,
+			RetryInterval:         10 * time.Millisecond,
+			RetryCountLimit:       -1, // standalone default: retry forever
+		})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run kept retrying after cancellation")
+	}
+	assert.NoFileExists(t, updater.fileUpdater.providedFile)
+}
+
+func TestRunnerRunUsesProviderCleanerForInformerEvents(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	cleaner := &mockK8sSecretsCleaner{
+		removedKeys:  map[string][]string{"test-namespace/secret": {"removed-key"}},
+		cleanupCalls: make(chan map[string][]string, 1),
+	}
+	events := make(chan k8sinformer.SecretEvent, 1)
+	runner := &Runner{
+		Provider: Provider{Provide: goodProvider().provide, Cleaner: cleaner},
+		Status:   updater.fileUpdater,
+		Events:   events,
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, ProviderRefreshConfig{Mode: config.ContainerModeSidecar})
+	}()
+
+	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "test-namespace"}}
+	events <- k8sinformer.SecretEvent{Secret: secret, OldSecret: secret, EventType: k8sinformer.SecretEventTypeUpdate}
+
+	select {
+	case keys := <-cleaner.cleanupCalls:
+		assert.Equal(t, cleaner.removedKeys, keys)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Provider.Cleaner was not used for an informer update event")
+	}
+
+	cancel()
+	assert.NoError(t, <-done)
+}
+
+type fakeHealthReporter struct {
+	unhealthy atomic.Bool
+}
+
+func (f *fakeHealthReporter) SetHealthy(healthy bool) {
+	f.unhealthy.Store(!healthy)
+}
+
+func TestDetectStall(t *testing.T) {
+	t.Run("attempt within timeout keeps process healthy", func(t *testing.T) {
+		health := &fakeHealthReporter{}
+		provide := detectStall(50*time.Millisecond, health, goodProvider().provide)
+
+		_, err := provide(t.Context())
+		require.NoError(t, err)
+		// Let the timer fire if it wasn't stopped
+		time.Sleep(100 * time.Millisecond)
+		assert.False(t, health.unhealthy.Load())
+	})
+
+	t.Run("attempt over timeout marks process unhealthy", func(t *testing.T) {
+		health := &fakeHealthReporter{}
+		unblock := make(chan struct{})
+		provide := detectStall(20*time.Millisecond, health, func(context.Context) (bool, error) {
+			<-unblock
+			return false, nil
+		})
+
+		done := make(chan struct{})
+		go func() {
+			_, _ = provide(t.Context())
+			close(done)
+		}()
+
+		assert.Eventually(t, health.unhealthy.Load, time.Second, 10*time.Millisecond)
+		close(unblock)
+		<-done
+		assert.True(t, health.unhealthy.Load(), "process should stay unhealthy after a stall")
+	})
+
+	t.Run("retrying fast-failing attempts isn't a stall", func(t *testing.T) {
+		health := &fakeHealthReporter{}
+		failing := func(context.Context) (bool, error) { return false, errors.New("Failed to Provide") }
+		provide := RetryableSecretProvider(
+			10*time.Millisecond, -1, detectStall(50*time.Millisecond, health, failing), nil,
+		)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		_, err := provide(ctx)
+		assert.Error(t, err)
+		assert.False(t, health.unhealthy.Load())
+	})
+}
+
+func TestRunnerRunStandaloneStalledRefreshFailsLiveness(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	httpServer, err := server.NewServer("127.0.0.1:0")
+	require.NoError(t, err)
+	httpServer.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(ctx)
+	}()
+
+	// The initial provision succeeds, then a periodic refresh gets stuck
+	unblock := make(chan struct{})
+	var calls atomic.Int32
+	provider := func(context.Context) (bool, error) {
+		if calls.Add(1) == 2 {
+			<-unblock
+		}
+		return false, nil
+	}
+	runner := newTestRunner(provider, updater.fileUpdater, httpServer)
+	runner.Health = httpServer
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, ProviderRefreshConfig{
+			Mode:                  config.ContainerModeStandalone,
+			SecretRefreshInterval: 50 * time.Millisecond,
+			StallTimeout:          100 * time.Millisecond,
+		})
+	}()
+
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+	assert.Eventually(t, func() bool {
+		resp, reqErr := client.Get("http://" + httpServer.Address() + "/healthz")
+		if reqErr != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusServiceUnavailable
+	}, 2*time.Second, 20*time.Millisecond, "healthz should return 503 once a refresh stalls")
+
+	close(unblock)
+	cancel()
+	assert.NoError(t, <-done)
+}
+
+func TestRunnerRunDetectsStalledCleanup(t *testing.T) {
+	updater, err := newTestStatusUpdater(injectErrs{})
+	require.NoError(t, err)
+	defer updater.cleanup()
+
+	// Unbuffered, so ProvideWithCleanup blocks until the call is received
+	cleaner := &mockK8sSecretsCleaner{
+		removedKeys:  map[string][]string{"test-namespace/secret": {"removed-key"}},
+		cleanupCalls: make(chan map[string][]string),
+	}
+	events := make(chan k8sinformer.SecretEvent, 1)
+	health := &fakeHealthReporter{}
+	runner := &Runner{
+		Provider: Provider{Provide: goodProvider().provide, Cleaner: cleaner},
+		Status:   updater.fileUpdater,
+		Health:   health,
+		Events:   events,
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, ProviderRefreshConfig{
+			Mode:         config.ContainerModeStandalone,
+			StallTimeout: 50 * time.Millisecond,
+		})
+	}()
+
+	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "test-namespace"}}
+	events <- k8sinformer.SecretEvent{Secret: secret, OldSecret: secret, EventType: k8sinformer.SecretEventTypeUpdate}
+
+	assert.Eventually(t, health.unhealthy.Load, 2*time.Second, 10*time.Millisecond)
+	<-cleaner.cleanupCalls
+	cancel()
+	assert.NoError(t, <-done)
 }

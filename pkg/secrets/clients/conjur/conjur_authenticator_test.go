@@ -40,12 +40,6 @@ func (f *failAuth) AuthenticateWithContext(ctx context.Context) error {
 }
 func (f *failAuth) GetAccessToken() access_token.AccessToken { return f.at }
 
-type failingConjurClient struct{}
-
-func (f *failingConjurClient) InternalAuthenticate() ([]byte, error) {
-	return nil, fmt.Errorf("auth fail")
-}
-
 // --- parseServiceID tests -------------------------------------------------------
 
 func TestParseServiceID_IAM(t *testing.T) {
@@ -116,7 +110,7 @@ func TestCreateConjurClientForAuthenticator_MissingEnv(t *testing.T) {
 	t.Setenv("CONJUR_ACCOUNT", "")
 	t.Setenv("CONJUR_AUTHN_LOGIN", "")
 
-	client, err := createConjurClientForAuthenticator("https://conjur.example.com/authn-iam/iam-service", "iam")
+	client, err := createConjurClientForAuthenticator("https://conjur.example.com/authn-iam/iam-service", "iam", newConjurClientFromConfig)
 	require.Error(t, err, "expected createConjurClientForAuthenticator to return an error when env vars are missing; got client=%v", client)
 	require.Contains(t, err.Error(), messages.CSPFK033E, "expected error to contain CSPFK033E error code")
 }
@@ -125,7 +119,7 @@ func TestCreateConjurClientForAuthenticator_InvalidServiceID(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	_, err := createConjurClientForAuthenticator("https://conjur.example.com/authn-iam", "iam")
+	_, err := createConjurClientForAuthenticator("https://conjur.example.com/authn-iam", "iam", newConjurClientFromConfig)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "CSPFK069E")
 }
@@ -134,13 +128,11 @@ func TestCreateConjurClientForAuthenticator_HappyPath_GCP(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	oldFactory := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	newClient := func(cfg conjurapi.Config) (conjurClient, error) {
 		return &mockConjurClient{}, nil
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = oldFactory })
 
-	client, err := createConjurClientForAuthenticator("https://conjur.example.com/authn-gcp", "gcp")
+	client, err := createConjurClientForAuthenticator("https://conjur.example.com/authn-gcp", "gcp", newClient)
 	require.NoError(t, err)
 	require.NotNil(t, client)
 }
@@ -231,56 +223,44 @@ func TestNewAuthenticatorFactory_InvalidAuthnIdentity(t *testing.T) {
 
 // --- K8s / JWT error-path tests -------------------------------------------------
 func TestK8sAuthenticator_GetAccessToken_Error_AuthnConstructorFails(t *testing.T) {
-	old := authnNewWithAccessToken
-	authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
-		return nil, fmt.Errorf("constructor failure")
-	}
-	t.Cleanup(func() { authnNewWithAccessToken = old })
-
 	var authnConfig config.Configuration
 	auth := NewK8sAuthenticator(authnConfig)
+	auth.newAuthn = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+		return nil, fmt.Errorf("constructor failure")
+	}
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK009E)
 }
 
 func TestK8sAuthenticator_GetAccessToken_Error_AuthenticateFails(t *testing.T) {
-	old := authnNewWithAccessToken
-	authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
-		return &failAuth{at: at}, nil
-	}
-	t.Cleanup(func() { authnNewWithAccessToken = old })
-
 	var authnConfig config.Configuration
 	auth := NewK8sAuthenticator(authnConfig)
+	auth.newAuthn = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+		return &failAuth{at: at}, nil
+	}
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK010E)
 }
 
 func TestJwtAuthenticator_GetAccessToken_Error_AuthnConstructorFails(t *testing.T) {
-	old := authnNewWithAccessToken
-	authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
-		return nil, fmt.Errorf("constructor failure")
-	}
-	t.Cleanup(func() { authnNewWithAccessToken = old })
-
 	var authnConfig config.Configuration
 	auth := NewJwtAuthenticator(authnConfig)
+	auth.newAuthn = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+		return nil, fmt.Errorf("constructor failure")
+	}
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK009E)
 }
 
 func TestJwtAuthenticator_GetAccessToken_Error_AuthenticateFails(t *testing.T) {
-	old := authnNewWithAccessToken
-	authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
-		return &failAuth{at: at}, nil
-	}
-	t.Cleanup(func() { authnNewWithAccessToken = old })
-
 	var authnConfig config.Configuration
 	auth := NewJwtAuthenticator(authnConfig)
+	auth.newAuthn = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+		return &failAuth{at: at}, nil
+	}
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK010E)
@@ -289,30 +269,24 @@ func TestJwtAuthenticator_GetAccessToken_Error_AuthenticateFails(t *testing.T) {
 // --- K8s / JWT success tests ------------------
 
 func TestK8sAuthenticator_GetAccessToken_Success(t *testing.T) {
-	old := authnNewWithAccessToken
-	authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+	var authnConfig config.Configuration
+	auth := NewK8sAuthenticator(authnConfig)
+	auth.newAuthn = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
 		_ = at.Write([]byte("k8s-token"))
 		return &mockAuthenticator{at: at}, nil
 	}
-	t.Cleanup(func() { authnNewWithAccessToken = old })
-
-	var authnConfig config.Configuration
-	auth := NewK8sAuthenticator(authnConfig)
 	tok, err := auth.GetAccessToken(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []byte("k8s-token"), tok)
 }
 
 func TestJwtAuthenticator_GetAccessToken_Success(t *testing.T) {
-	old := authnNewWithAccessToken
-	authnNewWithAccessToken = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
+	var authnConfig config.Configuration
+	auth := NewJwtAuthenticator(authnConfig)
+	auth.newAuthn = func(cfg config.Configuration, at *memory.AccessToken) (authenticator.Authenticator, error) {
 		_ = at.Write([]byte("jwt-token"))
 		return &mockAuthenticator{at: at}, nil
 	}
-	t.Cleanup(func() { authnNewWithAccessToken = old })
-
-	var authnConfig config.Configuration
-	auth := NewJwtAuthenticator(authnConfig)
 	tok, err := auth.GetAccessToken(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []byte("jwt-token"), tok)
@@ -324,13 +298,10 @@ func TestIamAuthenticator_GetAccessToken_ClientError(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	old := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	auth := NewIamAuthenticator("https://conjur.example.com/authn-iam/iam-service")
+	auth.newClient = func(cfg conjurapi.Config) (conjurClient, error) {
 		return nil, fmt.Errorf("factory failure")
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = old })
-
-	auth := NewIamAuthenticator("https://conjur.example.com/authn-iam/iam-service")
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK033E)
@@ -340,13 +311,10 @@ func TestAzureAuthenticator_GetAccessToken_ClientError(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	old := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	auth := NewAzureAuthenticator("https://conjur.example.com/authn-azure/azure-service")
+	auth.newClient = func(cfg conjurapi.Config) (conjurClient, error) {
 		return nil, fmt.Errorf("factory failure")
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = old })
-
-	auth := NewAzureAuthenticator("https://conjur.example.com/authn-azure/azure-service")
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK033E)
@@ -356,31 +324,25 @@ func TestGcpAuthenticator_GetAccessToken_ClientError(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	old := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	auth := NewGcpAuthenticator("https://conjur.example.com/authn-gcp")
+	auth.newClient = func(cfg conjurapi.Config) (conjurClient, error) {
 		return nil, fmt.Errorf("factory failure")
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = old })
-
-	auth := NewGcpAuthenticator("https://conjur.example.com/authn-gcp")
 	_, err := auth.GetAccessToken(context.Background())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), messages.CSPFK033E)
 }
 
-// --- IAM / Azure / GCP success tests (override newConjurClientFromConfig seam) ------------
+// --- IAM / Azure / GCP success tests ------------
 
 func TestIamAuthenticator_GetAccessToken_Success(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	old := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	auth := NewIamAuthenticator("https://conjur.example.com/authn-iam/iam-service")
+	auth.newClient = func(cfg conjurapi.Config) (conjurClient, error) {
 		return &mockConjurClient{token: []byte("iam-token")}, nil
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = old })
-
-	auth := NewIamAuthenticator("https://conjur.example.com/authn-iam/iam-service")
 	tok, err := auth.GetAccessToken(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []byte("iam-token"), tok)
@@ -390,13 +352,10 @@ func TestAzureAuthenticator_GetAccessToken_Success(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	old := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	auth := NewAzureAuthenticator("https://conjur.example.com/authn-azure/azure-service")
+	auth.newClient = func(cfg conjurapi.Config) (conjurClient, error) {
 		return &mockConjurClient{token: []byte("azure-token")}, nil
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = old })
-
-	auth := NewAzureAuthenticator("https://conjur.example.com/authn-azure/azure-service")
 	tok, err := auth.GetAccessToken(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []byte("azure-token"), tok)
@@ -406,13 +365,10 @@ func TestGcpAuthenticator_GetAccessToken_Success(t *testing.T) {
 	t.Setenv("CONJUR_APPLIANCE_URL", "https://conjur.example.com")
 	t.Setenv("CONJUR_ACCOUNT", "test")
 
-	old := newConjurClientFromConfig
-	newConjurClientFromConfig = func(cfg conjurapi.Config) (conjurClient, error) {
+	auth := NewGcpAuthenticator("https://conjur.example.com/authn-gcp")
+	auth.newClient = func(cfg conjurapi.Config) (conjurClient, error) {
 		return &mockConjurClient{token: []byte("gcp-token")}, nil
 	}
-	t.Cleanup(func() { newConjurClientFromConfig = old })
-
-	auth := NewGcpAuthenticator("https://conjur.example.com/authn-gcp")
 	tok, err := auth.GetAccessToken(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, []byte("gcp-token"), tok)
