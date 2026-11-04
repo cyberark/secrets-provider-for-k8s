@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   `standalone.probes.type` is `exec`; `httpGet` remains the default.
 
 ### Changed
+- Standalone mode debounce period increased from 200ms to 1s to improve event
+  batching behavior. (CNJR-13657)
 - Charts and manifests updated to mount /tmp as needed for authn-k8s
 - Charts and manifests updated to use projected downwardAPI data by default
 - Replace In-Memory Checksum Cache with Live K8s Secret Comparison. CNJR-15673
