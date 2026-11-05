@@ -23,7 +23,7 @@ const (
 	// shutdownGracePeriod bounds how long shutdown waits for an in-flight refresh to
 	// finish, so a provider call blocked on retries can't hold up container termination
 	shutdownGracePeriod      = time.Duration(5 * time.Second)
-	informerDebounceDelay    = time.Duration(200 * time.Millisecond)
+	informerDebounceDelay    = time.Duration(1 * time.Second)
 	informerDebounceMaxDelay = time.Duration(10 * time.Second)
 	// DefaultStallTimeout is the minimum time a single provisioning attempt may run
 	// before the process is considered stuck. Every Conjur and K8s call has its own
