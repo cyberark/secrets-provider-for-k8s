@@ -93,7 +93,7 @@ pipeline {
     INFRAPOOL_PRODUCT_NAME = "${productName}"
     INFRAPOOL_PRODUCT_TYPE_NAME = "${productTypeName}"
 
-    // Allow Go to switch to the toolchain version required by go.mod (1.27.3).
+    // Allow Go to switch to the toolchain version required by go.mod (1.27.4).
     // The shared CI agent image ships Go 1.27.2 with GOTOOLCHAIN=local; 'auto'
     // lets the toolchain manager satisfy the go.mod minimum without a DevOps
     // agent-image rebuild.
