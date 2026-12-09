@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Security
+- Upgraded Go to 1.27.4.
+- Updated dependencies to address known CVEs.
+
 ## [1.11.2] - 2026-10-01
 
 ### Security
