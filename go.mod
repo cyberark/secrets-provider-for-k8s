@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/cenkalti/backoff v2.2.1+incompatible
-	github.com/cyberark/conjur-api-go v0.21.0
+	github.com/cyberark/conjur-api-go v0.23.1
 	github.com/cyberark/conjur-authn-k8s-client v0.27.0
 	github.com/cyberark/conjur-opentelemetry-tracer v1.55.55
 	github.com/stretchr/testify v1.12.1

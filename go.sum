@@ -46,8 +46,8 @@ github.com/cenkalti/backoff v2.2.1+incompatible h1:tNowT99t7UNflLxfYYSlKYsBpXdEe
 github.com/cenkalti/backoff v2.2.1+incompatible/go.mod h1:90ReRw6GdpyfrHakVjL/QHaoyV4aDUVVkXQJJJ3NXXM=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/cyberark/conjur-api-go v0.21.0 h1:/qcus1aIpbqp6EBuPLM7jSRvBxrFOQuph02DjUxSnVU=
-github.com/cyberark/conjur-api-go v0.21.0/go.mod h1:L9w+ViPDqBcij/iG9+U2YZPKv/JiRk8jUHYukN8AMos=
+github.com/cyberark/conjur-api-go v0.23.1 h1:lt2hWn0xwDouDJElPg162r8R8xO1bhcwNeXTsVtlLZM=
+github.com/cyberark/conjur-api-go v0.23.1/go.mod h1:L9w+ViPDqBcij/iG9+U2YZPKv/JiRk8jUHYukN8AMos=
 github.com/cyberark/conjur-authn-k8s-client v0.27.0 h1:hIVqmINyItyDTowrXGaPYOTP2wrI6A7rJqUJicprIHA=
 github.com/cyberark/conjur-authn-k8s-client v0.27.0/go.mod h1:dtTiOpgyvfe5LWrtyC9AAwGdEYkDfo3epN/AcjTWGww=
 github.com/cyberark/conjur-opentelemetry-tracer v0.0.6 h1:qEMwig1WDOivnO7gCBrPiJK0HlABp287QJJi7nnd9Tw=
