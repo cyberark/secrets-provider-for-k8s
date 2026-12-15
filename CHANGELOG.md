@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+## [1.11.3] - 2026-12-14
+
+### Changed
+- Updated conjur-api-go to v0.23.1. (CNJR-16616)
+
+### Fixed
+- Fixed v1.11.2 failing to retrieve secrets from Edge. (CNJR-16616)
+
 ### Security
 - Upgraded Go to 1.27.4.
 - Updated dependencies to address known CVEs.

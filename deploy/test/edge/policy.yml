@@ -1,0 +1,18 @@
+# One host that may read one variable, for the Edge acceptance tests.
+#
+# The host logs in with an API key. A future iteration should use authn-jwt
+# instead, as Kubernetes workloads do; the first attempt at JWT on Edge did not
+# authenticate.
+- !host
+  id: edge-test-host
+  annotations:
+    # Cloud hosts have no API key unless this is set.
+    authn/api-key: true
+
+- !variable
+  id: edge-test-secret
+
+- !permit
+  role: !host edge-test-host
+  privileges: [ read, execute ]
+  resource: !variable edge-test-secret
