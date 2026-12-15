@@ -4,6 +4,32 @@
 def productName = 'Secrets Provider for Kubernetes'
 def productTypeName = 'Conjur Enterprise'
 
+// Runs body, retrying twice after a 30 second wait. An abort is not retried.
+// The shared tenant job fails intermittently while it gets its own token, and
+// deletes the tenant when it does. The token steps build an image on the agent,
+// which fails when the Alpine mirror drops a connection.
+def withRetries(String what, Closure body) {
+  def attempts = 3
+  for (int attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      return body()
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+      throw e
+    } catch (e) {
+      if (attempt == attempts) {
+        throw e
+      }
+      echo "${what} failed (attempt ${attempt} of ${attempts}): ${e.message}"
+      sleep(time: 30, unit: 'SECONDS')
+    }
+  }
+}
+
+// Set by the Edge stage. They are bound here so the post block can read them
+// when an earlier stage failed before the Edge stage ran.
+TENANT = null
+CLOUD_CONJUR_TOKEN = null
+
 // Automated release, promotion and dependencies
 properties([
   // Include the automated release parameters for the build
@@ -119,6 +145,9 @@ pipeline {
     booleanParam(name: 'TEST_KIND_AUTHN_AZURE', defaultValue: false, description: 'Run KinD-based authn-azure e2e tests (requires Azure-capable Jenkins executor/IMDS)')
 
     booleanParam(name: 'TEST_LOAD', defaultValue: false, description: 'Run KinD resource-profiling load tests for resource sizing')
+
+    booleanParam(name: 'TEST_EDGE', defaultValue: false, description: 'Run V2 batch retrieval against an Edge connected to a new Conjur Cloud tenant. Creates and deletes a tenant.')
+    string(name: 'EDGE_VERSION', defaultValue: '1.9.3', description: 'Edge release from conjur-cloud-edge-versions-dist-release-local to test against when TEST_EDGE is set.')
   }
 
   stages {
@@ -382,6 +411,95 @@ pipeline {
           }
         }
 
+        stage('Edge') {
+          when { expression { params.TEST_EDGE == true } }
+          stages {
+            stage('Create Conjur Cloud tenant') {
+              steps {
+                script {
+                  TENANT = withRetries('Tenant creation') { getConjurCloudTenant() }
+                  def idToken = withRetries('Identity token') {
+                    getConjurCloudTenant.tokens(
+                      infrapool: INFRAPOOL_EXECUTORV2_AGENT_0,
+                      identity_url: "${TENANT.identity_information.idaptive_tenant_fqdn}",
+                      username: "${TENANT.login_name}"
+                    )
+                  }
+                  CLOUD_CONJUR_TOKEN = withRetries('Conjur token') {
+                    getConjurCloudTenant.tokens(
+                      infrapool: INFRAPOOL_EXECUTORV2_AGENT_0,
+                      conjur_url: "${TENANT.conjur_cloud_url}",
+                      identity_token: "${idToken}"
+                    )
+                  }
+                }
+              }
+            }
+
+            stage('Edge acceptance test') {
+              steps {
+                script {
+                  // The version is interpolated into a script on an agent that holds
+                  // credentials, so accept only what a release number can contain.
+                  if (!(params.EDGE_VERSION ==~ /^[0-9A-Za-z._-]+$/)) {
+                    error "EDGE_VERSION must contain only letters, digits, '.', '_' and '-'"
+                  }
+                  def edgeName = "edge-test"
+                  def edgeToken = withRetries('Edge token') {
+                    getConjurCloudTenant.tokens(
+                      infrapool: INFRAPOOL_EXECUTORV2_AGENT_0,
+                      conjur_url: "${TENANT.conjur_cloud_url}",
+                      edge_name: "${TENANT.conjur_edge_name}",
+                      conjur_token: "${CLOUD_CONJUR_TOKEN}"
+                    )
+                  }
+
+                  // The tokens reach the agent as INFRAPOOL_* variables, which agentSh forwards
+                  // over ssh. The script text only names them, so the console never shows them.
+                  withEnv(["INFRAPOOL_EDGE_TOKEN=${edgeToken}", "INFRAPOOL_TENANT_TOKEN=${CLOUD_CONJUR_TOKEN}"]) {
+                    try {
+                      // Run the requested Edge release, not the registry's "latest" tag.
+                      conjEntArtifactory.jfCliLoginInfrapool(INFRAPOOL_EXECUTORV2_AGENT_0)
+                      INFRAPOOL_EXECUTORV2_AGENT_0.agentSh """
+                        docker network create edge-test-net || true
+                        export EDGE_VERSION="${params.EDGE_VERSION}"
+                        export EDGE_TOKEN="\$INFRAPOOL_EDGE_TOKEN"
+                        export EDGE_NAME="${edgeName}"
+                        export EDGE_DOCKER_NETWORK=edge-test-net
+                        export CONJUR_TENANT_URL="${TENANT.conjur_cloud_url}"
+                        ./deploy/test/edge/start_edge.sh
+                      """
+
+                      // The test container joins the Edge's network to reach https://edge-test:8443.
+                      INFRAPOOL_EXECUTORV2_AGENT_0.agentSh """
+                        docker build -f Dockerfile.test -t secrets-provider-for-k8s-test-runner:latest .
+                        export TEST_IMAGE=secrets-provider-for-k8s-test-runner:latest
+                        export EDGE_DOCKER_NETWORK=edge-test-net
+                        export EDGE_CONTAINER=${edgeName}
+                        export CONJUR_TENANT_URL="${TENANT.conjur_cloud_url}"
+                        export CONJUR_TENANT_LOGIN="${TENANT.login_name}"
+                        export CONJUR_TENANT_TOKEN="\$INFRAPOOL_TENANT_TOKEN"
+                        export CONJUR_EDGE_URL="https://${edgeName}:8443"
+                        ./deploy/test/edge/run.sh
+                      """
+                    } finally {
+                      try {
+                        INFRAPOOL_EXECUTORV2_AGENT_0.agentSh """
+                          export EDGE_NAME="${edgeName}"
+                          export EDGE_DOCKER_NETWORK=edge-test-net
+                          ./deploy/test/edge/stop_edge.sh
+                        """
+                      } catch (e) {
+                        echo "Could not remove the Edge: ${e}"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
         stage('KinD Load Tests') {
           when { expression { params.TEST_LOAD == true } }
           steps {
@@ -585,6 +703,13 @@ pipeline {
         try {
           unstash 'logs-kind-azure'
         } catch (e) {}
+        if (params.TEST_EDGE && TENANT?.id) {
+          try {
+            deleteConjurCloudTenant("${TENANT.id}")
+          } catch (e) {
+            echo "Could not delete tenant ${TENANT.id}: ${e}"
+          }
+        }
         sh '''
           set +e
           for summary in deploy/output/**/e2e-analysis-summary.txt deploy/output/e2e-analysis-summary.txt; do
